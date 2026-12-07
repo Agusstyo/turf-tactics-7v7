@@ -31,9 +31,9 @@ export function createHud(canvas) {
       ctx.roundRect(x, y, Math.max(h, w * Math.min(1, fraction)), h, h / 2);
       ctx.fill();
     }
-    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.font = '700 11px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
     ctx.fillText(label, x, y - 4);
   }
 
@@ -64,10 +64,12 @@ export function createHud(canvas) {
     ctx.fillStyle = 'rgba(255,255,255,0.65)';
     ctx.fillText('MATCH CLOCK', 22, 59);
 
-    // Stamina and charge bars on the right.
+    // Stamina and charge bars on the right. The charge bar is drawn
+    // taller than the stamina bar: while it is live it is the most
+    // important cue on the HUD.
     bar(W - 216, 26, 190, 10, state.stamina / 100, '#57e389', 'STAMINA');
     if (state.charge.active) {
-      bar(W - 216, 52, 190, 10, state.charge.amount, '#ffd23e', 'SHOT POWER');
+      bar(W - 216, 50, 190, 12, state.charge.amount, '#ffd23e', 'SHOT POWER');
     } else {
       ctx.font = '600 11px system-ui, sans-serif';
       ctx.fillStyle = 'rgba(255,255,255,0.55)';
@@ -91,6 +93,10 @@ export function createHud(canvas) {
   }
 
   function drawTitle(state) {
+    // A light dim over the pitch so the banner and controls strip
+    // carry the eye, while both kickoff formations stay visible.
+    ctx.fillStyle = 'rgba(4,12,20,0.2)';
+    ctx.fillRect(0, VIEW.hudHeight, W, H - VIEW.hudHeight);
     // Title banner across the top and a controls strip along the bottom,
     // so both teams in kickoff formation stay visible between them.
     const bannerW = 760;
@@ -169,6 +175,10 @@ export function createHud(canvas) {
   }
 
   function drawFullTime(state) {
+    // Dim the frozen pitch behind the result panel so the scoreline
+    // and scorers read first and the stopped action stays background.
+    ctx.fillStyle = 'rgba(4,12,20,0.52)';
+    ctx.fillRect(0, VIEW.hudHeight, W, H - VIEW.hudHeight);
     const w = 660;
     const h = 452;
     const x = (W - w) / 2;

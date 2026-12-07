@@ -119,3 +119,14 @@ export const VIEW = {
   pitchTop: 82,
   pitchBottomPad: 18,
 };
+
+// Drawing-only sizes. These never feed the simulation: PHYSICS keeps
+// its own radii for collisions and pickups, while the renderer draws
+// players and the ball larger than life so kits, facing wedges and
+// the ball trail stay readable when a screenshot is shrunk to
+// contact-sheet size.
+export const VISUAL = {
+  playerRadius: 1.38,  // metres, drawn body radius (PHYSICS.playerRadius is 0.95)
+  ballRadiusPx: 8.4,   // canvas pixels, drawn ball radius
+  labelFontPx: 13,     // name-label font size over the carrier / controlled player
+};
