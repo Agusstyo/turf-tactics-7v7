@@ -1,79 +1,152 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Screenshot staging. Each scene runs the real simulation forward with
+// the autopilot driving Tidewater, then freezes a genuine game frame —
+// nothing is posed that the game itself cannot produce.
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+import { MATCH } from './config.js';
+import { createMatch, startMatch, stepMatch, NEUTRAL_INPUT } from './match.js';
+import { autopilotInput, distance } from './ai.js';
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
+const STEP = MATCH.fixedStep;
+const MAX_STEPS = Math.ceil((MATCH.durationSeconds + 20) / STEP);
+
+function runSteps(state, count) {
+  for (let i = 0; i < count; i += 1) {
+    stepMatch(state, autopilotInput(state, STEP), STEP);
   }
-  return Infinity;
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
-  }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
-  }
-  return best;
+function ownerOf(state) {
+  return state.players.find((p) => p.id === state.ball.ownerId) || null;
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+// Score a frame as cover material: a Tidewater carrier breaking forward
+// at pace deep in Emberfield territory, ball trail streaming, defenders
+// converging, and a live scoreline. Frames right after a kickoff reset
+// are rejected — they read as a formation, not an attack.
+function coverScore(state) {
+  const owner = ownerOf(state);
+  if (!owner || owner.team !== 'teal') return -Infinity;
+  if (state.phase !== 'play') return -Infinity;
+  if (owner.x < 22 || owner.speedNow < 10.5 || owner.vx < 4) return -Infinity;
+  if (state.trail.length < 12) return -Infinity;
+  if (state.clock < 25) return -Infinity;
+  const messageActive = state.time < state.message.until;
+  if (messageActive && (state.message.text.startsWith('Kickoff') || state.message.text.startsWith('Saved by'))) {
+    return -Infinity;
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
+  // The trail must stream behind the carrier, not sit in a puddle.
+  const trailHead = state.trail[0];
+  const trailSpread = distance(trailHead.x, trailHead.y, state.ball.x, state.ball.y);
+  if (trailSpread < 4) return -Infinity;
+  // Breaking toward goal reads best just outside the box, at full pace.
+  let score = 60 - Math.abs(owner.x - 34) * 2.2 + owner.speedNow * 5 + trailSpread * 2;
+  if (owner.role === 'FW') score += 8;
+  if (owner.role === 'MF') score += 4;
+  if (state.score.teal + state.score.ember > 0) score += 20;
+  if (state.clock > 35 && state.clock < 150) score += 12;
+  const nearby = state.players.filter((p) => distance(p.x, p.y, owner.x, owner.y) < 24).length;
+  score += nearby * 2.5;
+  const pressure = state.players.some((p) => p.team === 'ember' && p.role !== 'GK'
+    && p.x > owner.x && distance(p.x, p.y, owner.x, owner.y) < 11);
+  if (pressure) score += 10;
+  return score;
+}
+
+function stageCover(seed) {
+  const state = createMatch(seed);
+  startMatch(state);
+  let bestScore = -Infinity;
+  let bestSnapshot = null;
+  for (let i = 0; i < MAX_STEPS; i += 1) {
+    stepMatch(state, autopilotInput(state, STEP), STEP);
+    const score = coverScore(state);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSnapshot = snapshot(state);
+    }
+    if (bestScore > 210) return restore(bestSnapshot);
+    if (state.phase === 'fulltime') break;
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+  return bestSnapshot ? restore(bestSnapshot) : state;
+}
+
+function stageGoal(seed) {
+  const state = createMatch(seed);
+  startMatch(state);
+  let firstGoalSnapshot = null;
+  let earlyTealSnapshot = null;
+  for (let i = 0; i < MAX_STEPS; i += 1) {
+    stepMatch(state, autopilotInput(state, STEP), STEP);
+    if (state.phase === 'goal') {
+      // Let the confetti burst and the banner settle, then freeze.
+      runSteps(state, Math.round(0.35 / STEP));
+      const goal = state.lastGoal;
+      if (goal && goal.team === 'teal' && goal.time >= 25) return state;
+      if (goal && goal.team === 'teal' && !earlyTealSnapshot) earlyTealSnapshot = snapshot(state);
+      if (!firstGoalSnapshot) firstGoalSnapshot = snapshot(state);
+      // Keep hunting for a developed-match Tidewater goal.
+      while (state.phase === 'goal') stepMatch(state, autopilotInput(state, STEP), STEP);
+    }
+    if (state.phase === 'fulltime') break;
+  }
+  if (earlyTealSnapshot) return restore(earlyTealSnapshot);
+  return firstGoalSnapshot ? restore(firstGoalSnapshot) : state;
+}
+
+function stageKickoff(seed) {
+  const state = createMatch(seed);
+  // A few idle steps so the title pulse and ring animation are mid-cycle.
+  for (let i = 0; i < 40; i += 1) stepMatch(state, NEUTRAL_INPUT, STEP);
+  return state;
+}
+
+function stageFullTime(seed) {
+  const state = createMatch(seed);
+  startMatch(state);
+  for (let i = 0; i < MAX_STEPS && state.phase !== 'fulltime'; i += 1) {
+    stepMatch(state, autopilotInput(state, STEP), STEP);
+  }
+  for (let i = 0; i < 30; i += 1) stepMatch(state, NEUTRAL_INPUT, STEP);
+  return state;
+}
+
+// Deep-copy the renderable parts of a state so the cover search can keep
+// the best frame it saw even if a stronger one never arrives.
+function snapshot(state) {
+  return JSON.parse(JSON.stringify({
+    phase: state.phase,
+    phaseTimer: state.phaseTimer,
+    clock: state.clock,
+    time: state.time,
+    score: state.score,
+    stats: state.stats,
+    scorers: state.scorers,
+    players: state.players,
+    ball: state.ball,
+    controlledId: state.controlledId,
+    stamina: state.stamina,
+    charge: state.charge,
+    message: state.message,
+    lastGoal: state.lastGoal,
+    confetti: state.confetti,
+    trail: state.trail,
+    shake: state.shake,
+  }));
+}
+
+function restore(snap) {
+  const state = createMatch(1);
+  Object.assign(state, snap);
+  state.events = [];
+  return state;
+}
+
+export function stageShot(name, seed) {
+  switch (name) {
+    case 'cover': return stageCover(seed);
+    case 'goal': return stageGoal(seed);
+    case 'kickoff': return stageKickoff(seed);
+    case 'fulltime': return stageFullTime(seed);
+    default: return stageKickoff(seed);
+  }
 }

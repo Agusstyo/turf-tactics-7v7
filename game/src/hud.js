@@ -1,0 +1,236 @@
+// Heads-up display: the always-visible scoreboard, match clock, stamina
+// and charge bars, event messages, and the title / goal / full-time
+// screens. Drawn after the pitch so it stays readable in screenshots.
+
+import { TEAMS, MATCH, VIEW } from './config.js';
+import { formatClock } from './match.js';
+
+export function createHud(canvas) {
+  const ctx = canvas.getContext('2d');
+  const W = VIEW.canvasWidth;
+  const H = VIEW.canvasHeight;
+
+  function panel(x, y, w, h, radius = 14) {
+    ctx.fillStyle = 'rgba(7,22,36,0.92)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, radius);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function bar(x, y, w, h, fraction, fill, label) {
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, h / 2);
+    ctx.fill();
+    if (fraction > 0) {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.roundRect(x, y, Math.max(h, w * Math.min(1, fraction)), h, h / 2);
+      ctx.fill();
+    }
+    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText(label, x, y - 4);
+  }
+
+  function drawScoreboard(state) {
+    ctx.fillStyle = '#081826';
+    ctx.fillRect(0, 0, W, VIEW.hudHeight);
+    ctx.fillStyle = TEAMS.teal.kit;
+    ctx.fillRect(0, VIEW.hudHeight - 3, W / 2, 3);
+    ctx.fillStyle = TEAMS.ember.kit;
+    ctx.fillRect(W / 2, VIEW.hudHeight - 3, W / 2, 3);
+
+    ctx.textAlign = 'center';
+    ctx.font = '800 30px system-ui, sans-serif';
+    ctx.fillStyle = TEAMS.teal.trim;
+    ctx.fillText(TEAMS.teal.short, W / 2 - 128, 42);
+    ctx.fillStyle = TEAMS.ember.trim;
+    ctx.fillText(TEAMS.ember.short, W / 2 + 128, 42);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 34px system-ui, sans-serif';
+    ctx.fillText(`${state.score.teal} — ${state.score.ember}`, W / 2, 44);
+
+    // Clock.
+    ctx.font = '800 26px system-ui, sans-serif';
+    ctx.fillStyle = state.clock > MATCH.durationSeconds - 15 && state.phase === 'play' ? '#ffb84d' : '#ffe94d';
+    ctx.textAlign = 'left';
+    ctx.fillText(formatClock(state.clock), 22, 43);
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillText('MATCH CLOCK', 22, 59);
+
+    // Stamina and charge bars on the right.
+    bar(W - 216, 26, 190, 10, state.stamina / 100, '#57e389', 'STAMINA');
+    if (state.charge.active) {
+      bar(W - 216, 52, 190, 10, state.charge.amount, '#ffd23e', 'SHOT POWER');
+    } else {
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.textAlign = 'right';
+      ctx.fillText('hold SPACE to charge a shot', W - 26, 59);
+    }
+
+    // One-line event message under the scoreboard (not on end screens).
+    if (state.phase !== 'fulltime' && state.phase !== 'title'
+      && state.message.text && state.time < state.message.until) {
+      ctx.font = '700 19px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      const w = ctx.measureText(state.message.text).width + 34;
+      ctx.fillStyle = 'rgba(7,22,36,0.85)';
+      ctx.beginPath();
+      ctx.roundRect(W / 2 - w / 2, VIEW.hudHeight + 8, w, 32, 9);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(state.message.text, W / 2, VIEW.hudHeight + 31);
+    }
+  }
+
+  function drawTitle(state) {
+    // Title banner across the top and a controls strip along the bottom,
+    // so both teams in kickoff formation stay visible between them.
+    const bannerW = 760;
+    const bannerX = (W - bannerW) / 2;
+    panel(bannerX, 96, bannerW, 158, 16);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe94d';
+    ctx.font = '900 54px system-ui, sans-serif';
+    ctx.fillText('TURF TACTICS 7v7', W / 2, 162);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText(`${TEAMS.teal.name}  vs  ${TEAMS.ember.name}`, W / 2, 196);
+    ctx.font = '500 16px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText('A 3-minute top-down soccer match — you are the teal team.', W / 2, 226);
+
+    const stripW = 900;
+    const stripX = (W - stripW) / 2;
+    panel(stripX, 636, stripW, 128, 16);
+    ctx.textAlign = 'left';
+    ctx.font = '600 16.5px system-ui, sans-serif';
+    const lines = [
+      ['Move', 'WASD or arrow keys'],
+      ['Sprint', 'Shift (drains stamina)'],
+      ['Pass', 'tap Space, or click a teammate'],
+      ['Shoot', 'hold Space / mouse, release to fire'],
+    ];
+    lines.forEach(([label, text], i) => {
+      const lx = stripX + 44 + (i % 2) * 440;
+      const ly = 672 + Math.floor(i / 2) * 30;
+      ctx.fillStyle = '#ffe94d';
+      ctx.fillText(label, lx, ly);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(text, lx + 92, ly);
+    });
+
+    const pulse = 0.72 + Math.sin(state.time * 4) * 0.28;
+    ctx.textAlign = 'center';
+    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.fillStyle = `rgba(87,227,137,${pulse.toFixed(3)})`;
+    ctx.fillText('CLICK OR PRESS ENTER TO KICK OFF', W / 2, 744);
+  }
+
+  function drawGoalBanner(state) {
+    if (!state.lastGoal) return;
+    const goal = state.lastGoal;
+    const team = TEAMS[goal.team];
+    const progress = 1 - state.phaseTimer / MATCH.goalPauseSeconds;
+    const scaleIn = progress < 0.18 ? 0.7 + (progress / 0.18) * 0.3 : 1;
+    ctx.save();
+    ctx.translate(W / 2, 300);
+    ctx.scale(scaleIn, scaleIn);
+    ctx.fillStyle = 'rgba(7,22,36,0.88)';
+    ctx.beginPath();
+    ctx.roundRect(-300, -86, 600, 172, 18);
+    ctx.fill();
+    ctx.strokeStyle = team.kit;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = team.kit;
+    ctx.font = '900 76px system-ui, sans-serif';
+    ctx.fillText('GOAL!', 0, -6);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 26px system-ui, sans-serif';
+    ctx.fillText(`${goal.name} · ${formatClock(goal.time)}`, 0, 34);
+    ctx.font = '800 24px system-ui, sans-serif';
+    ctx.fillText(`${TEAMS.teal.short} ${goal.score.teal} — ${goal.score.ember} ${TEAMS.ember.short}`, 0, 68);
+    ctx.restore();
+  }
+
+  function resultLine(state) {
+    if (state.score.teal > state.score.ember) return 'Tidewater win — the turf is yours!';
+    if (state.score.teal < state.score.ember) return 'Emberfield take it. Run it back?';
+    return 'Honours even — a hard-fought draw.';
+  }
+
+  function drawFullTime(state) {
+    const w = 660;
+    const h = 452;
+    const x = (W - w) / 2;
+    const y = 146;
+    panel(x, y, w, h, 18);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe94d';
+    ctx.font = '900 44px system-ui, sans-serif';
+    ctx.fillText('FULL TIME', W / 2, y + 62);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 30px system-ui, sans-serif';
+    ctx.fillText(`${TEAMS.teal.name}  ${state.score.teal} — ${state.score.ember}  ${TEAMS.ember.name}`, W / 2, y + 112);
+    ctx.font = '600 19px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText(resultLine(state), W / 2, y + 146);
+
+    // Scorers, two columns.
+    ctx.font = '800 16px system-ui, sans-serif';
+    ctx.fillStyle = TEAMS.teal.kit;
+    ctx.fillText('TIDEWATER SCORERS', x + w * 0.27, y + 196);
+    ctx.fillStyle = TEAMS.ember.kit;
+    ctx.fillText('EMBERFIELD SCORERS', x + w * 0.73, y + 196);
+    ctx.font = '600 16px system-ui, sans-serif';
+    const columns = { teal: [], ember: [] };
+    for (const scorer of state.scorers) columns[scorer.team].push(scorer);
+    for (const teamId of ['teal', 'ember']) {
+      const cx = x + w * (teamId === 'teal' ? 0.27 : 0.73);
+      const list = columns[teamId];
+      ctx.fillStyle = '#ffffff';
+      if (list.length === 0) {
+        ctx.fillText('— no goals —', cx, y + 228);
+      } else {
+        list.slice(0, 7).forEach((scorer, i) => {
+          ctx.fillText(`${scorer.name}  ${formatClock(scorer.time)}`, cx, y + 228 + i * 26);
+        });
+      }
+    }
+
+    // Match stats under the scorers.
+    const stats = state.stats || { shots: { teal: 0, ember: 0 }, saves: { teal: 0, ember: 0 } };
+    ctx.font = '700 17px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillText(
+      `Shots  ${stats.shots.teal} — ${stats.shots.ember}      Saves  ${stats.saves.teal} — ${stats.saves.ember}`,
+      W / 2, y + 366,
+    );
+    ctx.font = '500 13px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('Tidewater first', W / 2, y + 390);
+
+    const pulse = 0.72 + Math.sin(state.time * 4) * 0.28;
+    ctx.font = '800 21px system-ui, sans-serif';
+    ctx.fillStyle = `rgba(87,227,137,${pulse.toFixed(3)})`;
+    ctx.fillText('PRESS R OR CLICK FOR A REMATCH', W / 2, y + h - 30);
+  }
+
+  function draw(state) {
+    drawScoreboard(state);
+    if (state.phase === 'title') drawTitle(state);
+    if (state.phase === 'goal') drawGoalBanner(state);
+    if (state.phase === 'fulltime') drawFullTime(state);
+  }
+
+  return { draw };
+}
