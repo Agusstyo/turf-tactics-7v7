@@ -280,8 +280,10 @@ export function createRenderer(canvas) {
       ctx.stroke();
     }
 
-    // Diving keeper stretches sideways.
-    const diveStretch = player.diveTimer > 0 ? 1.45 : 1;
+    // Diving keeper stretches sideways. v5 stretches a touch
+    // further (1.45 -> 1.6) so the beaten keeper's silhouette
+    // reads across the goalmouth in the goal still.
+    const diveStretch = player.diveTimer > 0 ? 1.6 : 1;
     ctx.save();
     ctx.translate(pos.x, pos.y);
     ctx.rotate(player.facing);
@@ -355,6 +357,21 @@ export function createRenderer(canvas) {
     ctx.arc(radius * 0.34, 0, radius * 0.36, Math.PI * 0.55, Math.PI * 1.45);
     ctx.closePath();
     ctx.fill();
+
+    // Keeper gloves at the ends of the dive stretch: two white
+    // glove dots at the tips of the elongated silhouette, so a
+    // frozen dive reads as arms flung wide, not a wider body.
+    if (player.diveTimer > 0) {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(6,18,28,0.9)';
+      ctx.lineWidth = 1.6;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(side * radius * 1.04, 0, radius * 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
     ctx.restore();
 
     // Name label for the controlled player and the ball carrier.
@@ -369,12 +386,22 @@ export function createRenderer(canvas) {
       const w = ctx.measureText(label).width + 24;
       const pillH = VISUAL.labelFontPx + 12;
       const pillTop = pos.y - radius - pillH - 9;
+      // A ball travelling up-screen crosses the pill's usual
+      // spot; when it does, the pill sidesteps clear of the
+      // ball so name and ball stay separate shapes.
+      let pillCx = pos.x;
+      const ballPos = worldToScreen(state.ball.x, state.ball.y);
+      if (Math.abs(ballPos.x - pos.x) < w / 2 + 18
+        && ballPos.y > pillTop - 18 && ballPos.y < pillTop + pillH + 18) {
+        pillCx = pos.x + (ballPos.x <= pos.x ? w / 2 + 24 : -(w / 2 + 24));
+        pillCx = Math.max(w / 2 + 4, Math.min(VIEW.canvasWidth - w / 2 - 4, pillCx));
+      }
       ctx.fillStyle = 'rgba(8,20,32,0.88)';
       ctx.beginPath();
-      ctx.roundRect(pos.x - w / 2, pillTop, w, pillH, 7);
+      ctx.roundRect(pillCx - w / 2, pillTop, w, pillH, 7);
       ctx.fill();
       ctx.fillStyle = isControlled ? '#ffe94d' : '#ffffff';
-      ctx.fillText(label, pos.x, pillTop + pillH - 9);
+      ctx.fillText(label, pillCx, pillTop + pillH - 9);
     }
   }
 
@@ -390,30 +417,51 @@ export function createRenderer(canvas) {
     const to = worldToScreen(receiver.x, receiver.y);
     const colour = receiver.team === 'teal' ? '125,249,232' : '255,176,138';
     ctx.save();
-    ctx.strokeStyle = `rgba(${colour},0.9)`;
-    // v4: thicker lane with bigger dashes so the passing move
-    // survives the contact-sheet shrink.
-    ctx.lineWidth = 4.2;
-    ctx.setLineDash([13, 9]);
+    // v5: the lane is a double stroke — a dark outline under a
+    // bright core — so the passing move keeps a hard edge on
+    // bright turf and survives the contact-sheet shrink in the
+    // tactical still, where the lane is the whole story.
+    ctx.setLineDash([14, 9]);
+    ctx.strokeStyle = 'rgba(6,18,28,0.85)';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(${colour},0.95)`;
+    ctx.lineWidth = 5.5;
     ctx.beginPath();
     ctx.moveTo(from.x, from.y);
     ctx.lineTo(to.x, to.y);
     ctx.stroke();
     ctx.setLineDash([]);
-    // Arrow head where the lane meets the receiver.
+    // Arrow head where the lane meets the receiver, larger in v5
+    // and dark-outlined so its direction reads at shrink size.
     const angle = Math.atan2(to.y - from.y, to.x - from.x);
-    ctx.fillStyle = `rgba(${colour},0.95)`;
+    const bodyR = VISUAL.playerRadius * scale;
+    ctx.fillStyle = `rgba(${colour},0.98)`;
+    ctx.strokeStyle = 'rgba(6,18,28,0.9)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(to.x - Math.cos(angle) * (VISUAL.playerRadius * scale + 4), to.y - Math.sin(angle) * (VISUAL.playerRadius * scale + 4));
-    ctx.lineTo(to.x - Math.cos(angle - 0.45) * (VISUAL.playerRadius * scale + 15), to.y - Math.sin(angle - 0.45) * (VISUAL.playerRadius * scale + 15));
-    ctx.lineTo(to.x - Math.cos(angle + 0.45) * (VISUAL.playerRadius * scale + 15), to.y - Math.sin(angle + 0.45) * (VISUAL.playerRadius * scale + 15));
+    ctx.moveTo(to.x - Math.cos(angle) * (bodyR + 2), to.y - Math.sin(angle) * (bodyR + 2));
+    ctx.lineTo(to.x - Math.cos(angle - 0.55) * (bodyR + 25), to.y - Math.sin(angle - 0.55) * (bodyR + 25));
+    ctx.lineTo(to.x - Math.cos(angle + 0.55) * (bodyR + 25), to.y - Math.sin(angle + 0.55) * (bodyR + 25));
     ctx.closePath();
     ctx.fill();
-    // Receiver ring.
-    ctx.strokeStyle = `rgba(${colour},0.95)`;
-    ctx.lineWidth = 4;
+    ctx.stroke();
+    // Receiver target ring, bigger in v5 with a soft outer halo:
+    // the ring says who the pass is for even when the receiver's
+    // kit is one dot among fourteen at contact size.
+    const pulse = Math.sin(state.time * 7) * 1.5;
+    ctx.strokeStyle = `rgba(${colour},0.28)`;
+    ctx.lineWidth = 9;
     ctx.beginPath();
-    ctx.arc(to.x, to.y, VISUAL.playerRadius * scale + 7 + Math.sin(state.time * 7) * 1.5, 0, Math.PI * 2);
+    ctx.arc(to.x, to.y, bodyR + 16 + pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(${colour},0.98)`;
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.arc(to.x, to.y, bodyR + 11 + pulse, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -458,6 +506,55 @@ export function createRenderer(canvas) {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+  }
+
+  // Pressing evidence while a pass travels: the two nearest
+  // opponents converging on the receiver each get a chevron
+  // pointing at him plus a kit-coloured arc on his side, drawn
+  // from their live positions. A tactical still then shows the
+  // pass and the press closing on its target in one frame —
+  // the move and the pressure shaping it.
+  function drawPassPressChevrons(state) {
+    if (state.phase !== 'play' && state.phase !== 'restart') return;
+    if (state.ball.ownerId || !state.ball.intendedReceiverId) return;
+    const receiver = state.players.find((p) => p.id === state.ball.intendedReceiverId);
+    if (!receiver) return;
+    // The two nearest opponents to the receiver are the press
+    // threat whether they are 10m or 25m away, so both are
+    // marked; the chevrons are drawn larger than the carrier
+    // press marker because in a tactical still they carry the
+    // pressing story on their own.
+    const convergers = state.players
+      .filter((p) => p.team !== receiver.team && p.role !== 'GK')
+      .map((p) => ({ player: p, dist: Math.hypot(p.x - receiver.x, p.y - receiver.y) }))
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 2);
+    const target = worldToScreen(receiver.x, receiver.y);
+    const radius = VISUAL.playerRadius * scale;
+    for (const { player: presser } of convergers) {
+      const pos = worldToScreen(presser.x, presser.y);
+      const angle = Math.atan2(target.y - pos.y, target.x - pos.x);
+      ctx.strokeStyle = TEAMS[presser.team].kit;
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, radius + 6, angle - 0.62, angle + 0.62);
+      ctx.stroke();
+      const cx = pos.x + Math.cos(angle) * (radius + 16);
+      const cy = pos.y + Math.sin(angle) * (radius + 16);
+      // Kit-coloured fill: a white chevron merges with the
+      // pale facing wedge every player carries, while the
+      // presser's own kit colour reads as his intent.
+      ctx.fillStyle = TEAMS[presser.team].kit;
+      ctx.strokeStyle = 'rgba(6,18,28,0.9)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * 11.5, cy + Math.sin(angle) * 11.5);
+      ctx.lineTo(cx + Math.cos(angle + 2.5) * 11.5, cy + Math.sin(angle + 2.5) * 11.5);
+      ctx.lineTo(cx + Math.cos(angle - 2.5) * 11.5, cy + Math.sin(angle - 2.5) * 11.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
   // Shot-charge arc around the controlled player while charging:
@@ -581,6 +678,27 @@ export function createRenderer(canvas) {
       }
       ctx.restore();
     }
+    // Motion-blur echo (v5): two fading ball ghosts strung along
+    // the trail behind a fast ball, so its speed reads in a
+    // frozen frame as a struck ball smearing through the air,
+    // not a white dot that happens to have a line behind it.
+    if (speed > 18 && trail.length > 8) {
+      const ghosts = [
+        { back: 5, radiusScale: 0.82, alpha: 0.34 },
+        { back: 11, radiusScale: 0.62, alpha: 0.17 },
+      ];
+      for (const ghost of ghosts) {
+        const point = trail[Math.max(0, trail.length - 1 - ghost.back)];
+        const ghostPos = worldToScreen(point.x, point.y);
+        ctx.fillStyle = `rgba(255,255,255,${ghost.alpha})`;
+        ctx.strokeStyle = `rgba(6,18,28,${ghost.alpha})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(ghostPos.x, ghostPos.y - lift * 6, drawR * ghost.radiusScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
     // Always-on soft halo behind the ball (v4): the ball must be
     // findable at a glance in every frame, not only at speed —
     // a carried ball at the carrier's feet was swallowed by the
@@ -641,9 +759,16 @@ export function createRenderer(canvas) {
     }
     drawPitch(state);
     drawPassLane(state);
+    // Players draw in pitch order, except a diving keeper, who
+    // draws last: a save attempt happens at the scorer's feet,
+    // and the stretched keeper must stay visible over the
+    // scorer instead of disappearing behind him.
     const sorted = [...state.players].sort((a, b) => a.y - b.y);
-    for (const player of sorted) drawPlayer(state, player);
+    const diving = sorted.filter((p) => p.role === 'GK' && p.diveTimer > 0);
+    const rest = sorted.filter((p) => !(p.role === 'GK' && p.diveTimer > 0));
+    for (const player of [...rest, ...diving]) drawPlayer(state, player);
     drawPressMarker(state);
+    drawPassPressChevrons(state);
     drawChargeArc(state);
     drawBall(state);
     drawConfetti(state);

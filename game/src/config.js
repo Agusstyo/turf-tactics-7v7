@@ -58,6 +58,21 @@ export const TEAMS = {
 
 export const GK_KIT = '#ffd23e';
 
+// The systems a match is built from, in the order a move develops:
+// teams hold a formation shape, press the carrier, open passing
+// lanes, charge shots, spend stamina on sprints, and keepers dive
+// and save — all inside seeded, deterministic 3-minute matches.
+// The title screen lists these so a player knows what to shape.
+export const GAME_SYSTEMS = [
+  'formation shape',
+  'pressing',
+  'passing lanes',
+  'charged shots',
+  'stamina sprints',
+  'keeper dives and saves',
+  'seeded deterministic matches',
+];
+
 export const PHYSICS = {
   playerRadius: 0.95,
   ballRadius: 0.38,

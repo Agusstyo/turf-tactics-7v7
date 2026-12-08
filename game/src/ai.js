@@ -68,7 +68,10 @@ export function shotAimPoint(state, shooter) {
   return { x: goalX, y: cornerY };
 }
 
-function shapeTarget(state, player, teamHasBall) {
+// Where a player holds his place in the team formation: his home
+// spot slid with the ball, pushed up in attack (forwards staying
+// ahead of the ball so a through pass is on) and dropped in defence.
+function formationShapeTarget(state, player, teamHasBall) {
   const dir = player.team === 'teal' ? 1 : -1;
   const shift = clamp(state.ball.x * AI_TUNING.shapeShiftWithBall, -14, 14);
   let tx = player.homeX + shift;
@@ -90,7 +93,10 @@ function shapeTarget(state, player, teamHasBall) {
   return { x: tx, y: ty };
 }
 
-function carrierIntent(state, player) {
+// The ball carrier's decision: dribble at goal sidestepping the
+// nearest presser, and on each decision tick shoot in range, pass
+// when pressured, or find a forward teammate standing in space.
+function carrierDecision(state, player) {
   const goalX = attackGoalX(player.team);
   const distToGoal = distance(player.x, player.y, goalX, 0);
   const intent = { tx: goalX, ty: clamp(player.y * 0.35, -3, 3), speed: SPEEDS.carrier, action: null };
@@ -142,6 +148,41 @@ function carrierIntent(state, player) {
   return intent;
 }
 
+// Where the keeper guards his goal: on his line, stepping out a
+// little when the ball is near his box, tracking the ball's height
+// inside a narrow band. A keeper holding the ball is flagged as
+// distributing so the caller can have him pass it out promptly.
+function keeperGuardTarget(state, keeper) {
+  const ball = state.ball;
+  const owner = ball.ownerId ? state.players.find((p) => p.id === ball.ownerId) : null;
+  const lineX = defendGoalX(keeper.team) + (keeper.team === 'teal' ? 2.6 : -2.6);
+  const ballNear = Math.abs(ball.x - defendGoalX(keeper.team)) < 20;
+  const comeOut = ballNear ? (keeper.team === 'teal' ? 1.6 : -1.6) : 0;
+  const distributing = Boolean(owner && owner.id === keeper.id && keeper.decisionTimer <= 0);
+  return {
+    tx: lineX + comeOut,
+    ty: clamp(ball.y * 0.5, -AI_TUNING.keeperTrackClamp, AI_TUNING.keeperTrackClamp),
+    distributing,
+  };
+}
+
+// How the defending team presses the ball carrier: the nearest
+// defender closes the carrier down while the second-nearest covers
+// the lane between carrier and goal, part-way along it. Returns
+// both defenders' ids and the cover point.
+function pressingTargetForCarrier(state, owner) {
+  const defenders = state.players
+    .filter((p) => p.team !== owner.team && p.role !== 'GK')
+    .sort((a, b) => distance(a.x, a.y, owner.x, owner.y) - distance(b.x, b.y, owner.x, owner.y));
+  const goalX = defendGoalX(defenders[0].team);
+  return {
+    presserId: defenders[0].id,
+    coverId: defenders[1] ? defenders[1].id : null,
+    coverX: owner.x + (goalX - owner.x) * 0.38,
+    coverY: owner.y + (0 - owner.y) * 0.38,
+  };
+}
+
 // One intent per AI player: run to (tx, ty) at `speed`, optionally pass
 // or shoot. The match module turns intents into movement and kicks.
 export function computeAiIntents(state, dt) {
@@ -156,23 +197,20 @@ export function computeAiIntents(state, dt) {
     player.pickupCooldown -= dt;
 
     if (player.role === 'GK') {
-      const lineX = defendGoalX(player.team) + (player.team === 'teal' ? 2.6 : -2.6);
-      const ballNear = Math.abs(ball.x - defendGoalX(player.team)) < 20;
-      const comeOut = ballNear ? (player.team === 'teal' ? 1.6 : -1.6) : 0;
+      const guard = keeperGuardTarget(state, player);
       // A keeper holding the ball distributes it to a defender promptly.
-      const distributing = owner && owner.id === player.id && player.decisionTimer <= 0;
-      if (distributing) player.decisionTimer = 0.9;
+      if (guard.distributing) player.decisionTimer = 0.9;
       intents[player.id] = {
-        tx: lineX + comeOut,
-        ty: clamp(ball.y * 0.5, -AI_TUNING.keeperTrackClamp, AI_TUNING.keeperTrackClamp),
+        tx: guard.tx,
+        ty: guard.ty,
         speed: SPEEDS.goalkeeper,
-        action: distributing ? 'pass' : null,
+        action: guard.distributing ? 'pass' : null,
       };
       continue;
     }
 
     if (owner && owner.id === player.id) {
-      intents[player.id] = carrierIntent(state, player);
+      intents[player.id] = carrierDecision(state, player);
       continue;
     }
 
@@ -189,36 +227,33 @@ export function computeAiIntents(state, dt) {
       if (player.id === nearestMate.id || player.id === ball.intendedReceiverId) {
         intents[player.id] = { tx: predictedX, ty: predictedY, speed: SPEEDS.chase, action: null };
       } else {
-        const shape = shapeTarget(state, player, false);
+        const shape = formationShapeTarget(state, player, false);
         intents[player.id] = { tx: shape.x, ty: shape.y, speed: SPEEDS.supportRun, action: null };
       }
       continue;
     }
 
     if (teamHasBall) {
-      const shape = shapeTarget(state, player, true);
+      const shape = formationShapeTarget(state, player, true);
       intents[player.id] = { tx: shape.x, ty: shape.y, speed: SPEEDS.supportRun, action: null };
       continue;
     }
 
     if (opponentsHaveBall) {
-      const defenders = state.players
-        .filter((p) => p.team === player.team && p.role !== 'GK')
-        .sort((a, b) => distance(a.x, a.y, owner.x, owner.y) - distance(b.x, b.y, owner.x, owner.y));
-      if (player.id === defenders[0].id) {
+      const pressing = pressingTargetForCarrier(state, owner);
+      if (player.id === pressing.presserId) {
         // Press the carrier.
         intents[player.id] = { tx: owner.x, ty: owner.y, speed: SPEEDS.press, action: null };
-      } else if (defenders[1] && player.id === defenders[1].id) {
+      } else if (pressing.coverId && player.id === pressing.coverId) {
         // Cover the lane between carrier and goal.
-        const goalX = defendGoalX(player.team);
         intents[player.id] = {
-          tx: owner.x + (goalX - owner.x) * 0.38,
-          ty: owner.y + (0 - owner.y) * 0.38,
+          tx: pressing.coverX,
+          ty: pressing.coverY,
           speed: SPEEDS.press,
           action: null,
         };
       } else {
-        const shape = shapeTarget(state, player, false);
+        const shape = formationShapeTarget(state, player, false);
         intents[player.id] = { tx: shape.x, ty: shape.y, speed: SPEEDS.supportRun, action: null };
       }
     }

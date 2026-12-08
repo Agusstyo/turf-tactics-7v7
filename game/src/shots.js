@@ -12,36 +12,78 @@ const MAX_STEPS = Math.ceil((MATCH.durationSeconds + 20) / STEP);
 // What the multi-seed searches picked, recorded for the build
 // report: winning seed, frame type and score for the cover, and
 // the full-time seed choice. Read via getStageReports().
-const stageReports = { cover: null, goal: null, fulltime: null };
+const stageReports = { cover: null, goal: null, tactical: null, fulltime: null };
 
 export function getStageReports() {
   return stageReports;
 }
 
-// Whether a shot frame's cluster is clean enough for the cover
-// early-exit: the ball at least 5m from every outfield body
-// (keeper and shooter exempt) and the shooter at least 4.5m
-// from his nearest marker. A capped score with the ball or the
-// shooter glued to a defender is not a near-perfect frame,
-// however deep it is.
+// Whether a shot frame meets the v5 cover target class, clean
+// enough for the search early-exit: a late clock (>=100s), the
+// ball deep (x 30..42) and at least 4m from every outfield body
+// and from its own shooter, the shooter at least 3.8m from his
+// nearest marker, the keeper in the drama band (6..16m out or
+// already diving), stamina healthy and a developed trail. A
+// high score with the ball glued to a body is not a
+// near-perfect frame, however deep it is.
 function shotClusterClean(state) {
+  if (state.clock < 100) return false;
+  if (state.ball.x < 30 || state.ball.x > 42) return false;
+  if (state.stamina < 40 || state.trail.length < 20) return false;
   let nearest = Infinity;
   for (const p of state.players) {
     if (p.role === 'GK' || p.id === state.ball.lastKickerId) continue;
     nearest = Math.min(nearest, distance(p.x, p.y, state.ball.x, state.ball.y));
   }
-  if (nearest < 5) return false;
+  if (nearest < 4) return false;
   const keeper = state.players.find((p) => p.team === 'ember' && p.role === 'GK');
-  if (keeper && keeper.diveTimer <= 0
-    && distance(keeper.x, keeper.y, state.ball.x, state.ball.y) < 4.5) return false;
+  if (keeper && keeper.diveTimer <= 0) {
+    const keeperDist = distance(keeper.x, keeper.y, state.ball.x, state.ball.y);
+    if (keeperDist < 6 || keeperDist > 16) return false;
+  }
   const shooter = state.players.find((p) => p.id === state.ball.lastKickerId);
-  if (!shooter) return true;
+  if (!shooter) return false;
+  if (distance(shooter.x, shooter.y, state.ball.x, state.ball.y) < 4) return false;
   let shooterOpp = Infinity;
   for (const p of state.players) {
     if (p.team !== 'ember' || p.role === 'GK') continue;
     shooterOpp = Math.min(shooterOpp, distance(p.x, p.y, shooter.x, shooter.y));
   }
-  return shooterOpp >= 4.5;
+  return shooterOpp >= 3.8;
+}
+
+// The cover frame's headline metrics, recorded in the stage
+// report so the build report can name exactly what won.
+function coverMetrics(state) {
+  const keeper = state.players.find((p) => p.team === 'ember' && p.role === 'GK');
+  const shooter = state.players.find((p) => p.id === state.ball.lastKickerId);
+  let ballSep = Infinity;
+  for (const p of state.players) {
+    if (p.role === 'GK' || p.id === state.ball.lastKickerId) continue;
+    ballSep = Math.min(ballSep, distance(p.x, p.y, state.ball.x, state.ball.y));
+  }
+  let shooterOpp = Infinity;
+  if (shooter) {
+    for (const p of state.players) {
+      if (p.team !== 'ember' || p.role === 'GK') continue;
+      shooterOpp = Math.min(shooterOpp, distance(p.x, p.y, shooter.x, shooter.y));
+    }
+  }
+  const round1 = (value) => Math.round(value * 10) / 10;
+  return {
+    clock: round1(state.clock),
+    scoreline: `${state.score.teal}-${state.score.ember}`,
+    ball: [round1(state.ball.x), round1(state.ball.y)],
+    ballSpeed: round1(Math.hypot(state.ball.vx, state.ball.vy)),
+    trail: state.trail.length,
+    keeperDist: keeper ? round1(distance(keeper.x, keeper.y, state.ball.x, state.ball.y)) : null,
+    keeperDiving: Boolean(keeper && keeper.diveTimer > 0),
+    ballSep: round1(ballSep),
+    shooter: shooter ? shooter.name : null,
+    shooterDist: shooter ? round1(distance(shooter.x, shooter.y, state.ball.x, state.ball.y)) : null,
+    shooterOpp: round1(shooterOpp),
+    stamina: Math.round(state.stamina),
+  };
 }
 
 function frameType(state) {
@@ -71,8 +113,9 @@ function ownerOf(state) {
   return state.players.find((p) => p.id === state.ball.ownerId) || null;
 }
 
-// Score a frame as cover material. v4 puts a shot in flight at
-// the top: a struck ball streaking toward the Emberfield goal
+// Score a frame as cover material. v5 keeps a shot in flight at
+// the top and rewards the late, clean strike inside it: a
+// struck ball streaking toward the Emberfield goal
 // with its trail and speed streaks behind it is the one still
 // that reads as pure action at 300px, where a charging carrier
 // can still look like a standing dot. Below it, a Tidewater
@@ -157,24 +200,29 @@ function coverScore(state) {
       else if (nearestBody < 4.2) separationPenalty += 25;
       else if (nearestBody < 5) separationPenalty += 8;
       else if (nearestBody >= 5.5) score += 6;
-      if (shooter && distance(shooter.x, shooter.y, state.ball.x, state.ball.y) < 3) {
-        separationPenalty += 15;
-      }
+      // v5 rejects a ball glued to its shooter: under 4m the
+      // strike has not separated from the boot and the two read
+      // as one shape, however fast the ball is travelling.
+      const shooterDist = shooter
+        ? distance(shooter.x, shooter.y, state.ball.x, state.ball.y) : Infinity;
+      if (shooterDist < 3) separationPenalty += 50;
+      else if (shooterDist < 4) separationPenalty += 35;
       // The keeper is exempt from the outfield separation rule,
       // but a ball already on top of him merges ball and keeper
       // into one blob at contact size. A strike still a few
       // metres out — ball distinct, keeper set, trail between —
       // reads cleanest, so very close arrivals are penalised.
+      const keeperDist = keeper
+        ? distance(keeper.x, keeper.y, state.ball.x, state.ball.y) : Infinity;
       if (keeper && !keeperDiving) {
-        const keeperDist = distance(keeper.x, keeper.y, state.ball.x, state.ball.y);
         if (keeperDist < 4.5) separationPenalty += 16;
         else if (keeperDist < 6) separationPenalty += 7;
       }
       // The shooter himself must be a separate shape: a defender
       // glued to him merges shooter, marker, name pill and ball
       // into one blob at contact size, however clear the ball is.
+      let shooterOpp = Infinity;
       if (shooter) {
-        let shooterOpp = Infinity;
         for (const p of state.players) {
           if (p.team !== 'ember' || p.role === 'GK') continue;
           shooterOpp = Math.min(shooterOpp, distance(p.x, p.y, shooter.x, shooter.y));
@@ -190,7 +238,42 @@ function coverScore(state) {
         + (liveScore > 0 ? 0.25 : 0)
         + Math.min(0.2, state.ball.x * 0.004)
         + Math.max(0, 0.1 - Math.abs(state.ball.y) * 0.005);
-      return Math.min(score, 380) - separationPenalty + tieBreak;
+      // v5 bonuses apply after the cap, like the separation
+      // penalties: the cap has headroom to absorb them otherwise,
+      // and a late, clean strike must actually beat an early
+      // capped one. The target frame is a late-match strike
+      // (>=100s) in a live scoreline Tidewater is not losing
+      // heavily, ball deep (x 30..42) and cleanly separated from
+      // shooter, bodies and marker, keeper in the drama band
+      // (6..16m out, or already diving), stamina healthy and a
+      // developed trail behind the ball.
+      let v5Bonus = 0;
+      if (state.clock >= 100) v5Bonus += 35;
+      if (state.clock >= 140) v5Bonus += 10;
+      if (state.clock < 60) v5Bonus -= 15;
+      const totalGoals = state.score.teal + state.score.ember;
+      if (totalGoals > 0 && state.score.teal >= state.score.ember - 1) v5Bonus += 15;
+      if (state.score.ember - state.score.teal >= 2) v5Bonus -= 25;
+      if (state.ball.x >= 30 && state.ball.x <= 42) v5Bonus += 20;
+      else if (state.ball.x >= 24 && state.ball.x < 30) v5Bonus += 8;
+      if (shooterDist >= 4) v5Bonus += 15;
+      if (shooterDist >= 7) v5Bonus += 5;
+      if (nearestBody >= 4) v5Bonus += 10;
+      if (nearestBody >= 6) v5Bonus += 5;
+      if (shooterOpp >= 3.8) v5Bonus += 12;
+      if (shooterOpp >= 5) v5Bonus += 5;
+      if (keeperDiving || (keeperDist >= 6 && keeperDist <= 16)) v5Bonus += 15;
+      if (state.stamina >= 40) v5Bonus += 10;
+      else v5Bonus -= 20;
+      if (state.trail.length >= 20) v5Bonus += 12;
+      if (state.trail.length >= 28) v5Bonus += 5;
+      // A "Saved by" message over a ball still overlapping its
+      // shooter tells the wrong story twice: the rebound reads
+      // as the shot itself, glued to the boot.
+      if (messageActive && state.message.text.startsWith('Saved by') && shooterDist < 5) {
+        v5Bonus -= 40;
+      }
+      return Math.min(score, 380) - separationPenalty + tieBreak + v5Bonus;
     }
   }
 
@@ -295,21 +378,23 @@ function coverScore(state) {
   return Math.min(score, 150);
 }
 
-// v4 searches seeds 1..12 for the cover and keeps the global
-// best frame: a single seed's strongest attack is often a
-// charging carrier, while another seed produces the shot in
-// flight that reads best at contact size. The winning seed is
-// recorded in the stage report (shots.json names it), and the
-// search itself is deterministic, so any seed parameter returns
-// the same winning frame. The only early exit is a near-perfect
-// shot-tier frame — deep, central, scored above 370 — where
-// scanning further seeds cannot meaningfully improve the still.
+// v5 searches seeds 1..40 for the cover and keeps the global
+// best frame: the late, clean strike the v5 scoring rewards is
+// rare in any single seed, while another seed produces exactly
+// the shot in flight that reads best at contact size. The
+// winning seed and its metrics are recorded in the stage
+// report (shots.json names the seed), and the search itself is
+// deterministic, so any seed parameter returns the same
+// winning frame. The only early exit is a shot-tier frame that
+// meets the whole v5 target class and scores above 550 — near
+// the tier's ceiling — where scanning further seeds cannot
+// meaningfully improve the still.
 function stageCover(seed) {
   let bestScore = -Infinity;
   let bestSnapshot = null;
   let bestSeed = seed;
   let bestType = null;
-  for (let searchSeed = 1; searchSeed <= 12; searchSeed += 1) {
+  for (let searchSeed = 1; searchSeed <= 40; searchSeed += 1) {
     const state = createMatch(searchSeed);
     startMatch(state);
     for (let i = 0; i < MAX_STEPS; i += 1) {
@@ -321,19 +406,16 @@ function stageCover(seed) {
         bestSeed = searchSeed;
         bestType = frameType(state);
       }
-      if (bestType === 'shot' && bestScore > 370 && bestSnapshot.ball.x > 30
-        && shotClusterClean(bestSnapshot)) break;
+      if (bestType === 'shot' && bestScore > 550 && shotClusterClean(bestSnapshot)) break;
       if (state.phase === 'fulltime') break;
     }
-    if (bestType === 'shot' && bestScore > 370 && bestSnapshot.ball.x > 30
-      && shotClusterClean(bestSnapshot)) break;
+    if (bestType === 'shot' && bestScore > 550 && shotClusterClean(bestSnapshot)) break;
   }
   stageReports.cover = {
     seed: bestSeed,
     score: Math.round(bestScore * 10) / 10,
     type: bestType,
-    clock: bestSnapshot ? bestSnapshot.clock : null,
-    stamina: bestSnapshot ? Math.round(bestSnapshot.stamina) : null,
+    ...(bestSnapshot ? coverMetrics(bestSnapshot) : {}),
   };
   if (bestSnapshot) return restore(bestSnapshot);
   const fallback = createMatch(seed);
@@ -341,13 +423,19 @@ function stageCover(seed) {
   return fallback;
 }
 
+// v5 searches seeds 1..48 for the goal frame: a Tidewater goal
+// frozen 0.35s after it crosses the line with the Emberfield
+// keeper still mid-dive (diveTimer running) — a beaten keeper
+// stretched across the goalmouth under the banner is the drama
+// the banner alone cannot show, and no single seed reliably
+// produces one. Among dive frames, a late goal in a
+// high-scoring match wins (a 5-2 at 2:47 beats a 2-0 at 0:34):
+// the scoreline itself proves a real contest. If no seed
+// produces a dive frame, the v4 preference order is the
+// fallback: a banner-clear developed Tidewater goal, then the
+// first developed one, then an early Tidewater goal, then the
+// first goal of any kind.
 function stageGoal(seed) {
-  const state = createMatch(seed);
-  startMatch(state);
-  let firstGoalSnapshot = null;
-  let earlyTealSnapshot = null;
-  let developedTealSnapshot = null;
-  let bannerClearSnapshot = null;
   // The GOAL banner occupies roughly x -29..29, y -26..-8 in
   // world units (560x168px centred at 640,268); a frame with no
   // player centre under it (expanded by a body radius) keeps
@@ -355,51 +443,208 @@ function stageGoal(seed) {
   const bannerClear = (s) => s.players.every(
     (p) => p.x < -31.5 || p.x > 31.5 || p.y < -28.2 || p.y > -6,
   );
-  for (let i = 0; i < MAX_STEPS; i += 1) {
-    stepMatch(state, autopilotInput(state, STEP), STEP);
-    if (state.phase === 'goal') {
-      // Let the confetti burst and the banner settle, then freeze.
-      runSteps(state, Math.round(0.35 / STEP));
-      const goal = state.lastGoal;
-      if (goal && goal.team === 'teal' && goal.time >= 25) {
-        // v4 prefers a developed-match Tidewater goal whose
-        // frozen frame catches the Emberfield keeper mid-dive
-        // (diveTimer still running): a beaten keeper stretched
-        // across the goalmouth is the drama the banner alone
-        // cannot show. The first such frame wins outright;
-        // otherwise the first developed teal goal is kept as
-        // the fallback while the search continues.
+  const diveCandidates = [];
+  let firstGoal = null;
+  let earlyTeal = null;
+  let developedTeal = null;
+  let bannerClearGoal = null;
+  for (let searchSeed = 1; searchSeed <= 48; searchSeed += 1) {
+    const state = createMatch(searchSeed);
+    startMatch(state);
+    for (let i = 0; i < MAX_STEPS; i += 1) {
+      stepMatch(state, autopilotInput(state, STEP), STEP);
+      if (state.phase === 'goal') {
+        // Let the confetti burst and the banner settle, then freeze.
+        runSteps(state, Math.round(0.35 / STEP));
+        const goal = state.lastGoal;
         const keeper = state.players.find((p) => p.team === 'ember' && p.role === 'GK');
-        if (keeper && keeper.diveTimer > 0) {
-          stageReports.goal = { seed, scorer: goal.name, time: goal.time, keeperDiving: true };
-          return state;
+        const keeperDiving = Boolean(keeper && keeper.diveTimer > 0);
+        const entry = {
+          seed: searchSeed,
+          snap: snapshot(state),
+          scorer: goal ? goal.name : null,
+          time: goal ? goal.time : 0,
+          team: goal ? goal.team : null,
+          total: state.score.teal + state.score.ember,
+          score: `${state.score.teal}-${state.score.ember}`,
+          keeperDiving,
+          diveTimer: keeper ? Math.round(keeper.diveTimer * 1000) / 1000 : 0,
+          bannerClear: bannerClear(state),
+        };
+        if (entry.team === 'teal' && keeperDiving) diveCandidates.push(entry);
+        if (entry.team === 'teal' && entry.time >= 25) {
+          if (!developedTeal) developedTeal = entry;
+          if (!bannerClearGoal && entry.bannerClear) bannerClearGoal = entry;
         }
-        if (!developedTealSnapshot) developedTealSnapshot = snapshot(state);
-        if (!bannerClearSnapshot && bannerClear(state)) bannerClearSnapshot = snapshot(state);
+        if (entry.team === 'teal' && !earlyTeal) earlyTeal = entry;
+        if (!firstGoal) firstGoal = entry;
+        // Keep hunting: a later goal in this match may dive.
+        while (state.phase === 'goal') stepMatch(state, autopilotInput(state, STEP), STEP);
       }
-      if (goal && goal.team === 'teal' && !earlyTealSnapshot) earlyTealSnapshot = snapshot(state);
-      if (!firstGoalSnapshot) firstGoalSnapshot = snapshot(state);
-      // Keep hunting for a developed-match Tidewater goal.
-      while (state.phase === 'goal') stepMatch(state, autopilotInput(state, STEP), STEP);
+      if (state.phase === 'fulltime') break;
     }
-    if (state.phase === 'fulltime') break;
   }
-  // Preference order: keeper mid-dive (returned above), then a
-  // banner-clear frame, then the first developed teal goal.
-  const chosenGoal = bannerClearSnapshot || developedTealSnapshot;
-  if (chosenGoal) {
-    const goal = chosenGoal.lastGoal;
+  let chosen = null;
+  if (diveCandidates.length > 0) {
+    // Late and high-scoring wins; a banner-clear frame breaks
+    // near-ties, then the earlier seed.
+    diveCandidates.sort((a, b) => ((b.time + b.total * 20 + (b.bannerClear ? 10 : 0))
+      - (a.time + a.total * 20 + (a.bannerClear ? 10 : 0))) || (a.seed - b.seed));
+    chosen = diveCandidates[0];
+  } else {
+    chosen = bannerClearGoal || developedTeal || earlyTeal || firstGoal;
+  }
+  if (chosen) {
     stageReports.goal = {
-      seed,
-      scorer: goal ? goal.name : null,
-      time: goal ? goal.time : null,
-      keeperDiving: false,
-      bannerClear: Boolean(bannerClearSnapshot),
+      seed: chosen.seed,
+      scorer: chosen.scorer,
+      time: Math.round(chosen.time * 10) / 10,
+      score: chosen.score,
+      keeperDiving: chosen.keeperDiving,
+      diveTimer: chosen.diveTimer,
+      bannerClear: chosen.bannerClear,
+      diveCandidates: diveCandidates.length,
     };
-    return restore(chosenGoal);
+    return restore(chosen.snap);
   }
-  if (earlyTealSnapshot) return restore(earlyTealSnapshot);
-  return firstGoalSnapshot ? restore(firstGoalSnapshot) : state;
+  const fallback = createMatch(seed);
+  startMatch(fallback);
+  return fallback;
+}
+
+// Score a frame as tactical material: a midfield switch of
+// play — a Tidewater pass in flight across the middle third,
+// ball already separated from its passer, the receiver ringed
+// in space with opponents converging on him. This still carries
+// the evidence the cover cannot: the pass lane, the receiver
+// ring and the press chevrons all read at once, showing a move
+// being shaped rather than chased. Gates keep the frame clean:
+// lane 8..30m, ball-passer separation at least 5m, receiver
+// 4..16m from his nearest opponent, at least three opponents
+// within 24m of the ball, healthy stamina, a developed clock.
+function tacticalScore(state) {
+  if (state.phase !== 'play') return -Infinity;
+  if (state.clock < 60) return -Infinity;
+  if (state.ball.ownerId || !state.ball.intendedReceiverId) return -Infinity;
+  if (!state.ball.intendedReceiverId.startsWith('teal')) return -Infinity;
+  if (state.ball.x < -12 || state.ball.x > 30) return -Infinity;
+  if (state.stamina < 40) return -Infinity;
+  const receiver = state.players.find((p) => p.id === state.ball.intendedReceiverId);
+  const passer = state.players.find((p) => p.id === state.ball.lastKickerId);
+  if (!receiver || !passer) return -Infinity;
+  const lane = distance(state.ball.x, state.ball.y, receiver.x, receiver.y);
+  if (lane < 8 || lane > 30) return -Infinity;
+  const passerSep = distance(passer.x, passer.y, state.ball.x, state.ball.y);
+  if (passerSep < 5) return -Infinity;
+  let receiverOpp = Infinity;
+  let oppNearBall = 0;
+  for (const p of state.players) {
+    if (p.team !== 'ember') continue;
+    receiverOpp = Math.min(receiverOpp, distance(p.x, p.y, receiver.x, receiver.y));
+    if (distance(p.x, p.y, state.ball.x, state.ball.y) <= 24) oppNearBall += 1;
+  }
+  if (receiverOpp < 4 || receiverOpp > 16) return -Infinity;
+  if (oppNearBall < 3) return -Infinity;
+  const ballSpeed = Math.hypot(state.ball.vx, state.ball.vy);
+  if (ballSpeed < 12) return -Infinity;
+  // Shaping: a switch of play crosses the pitch laterally, so a
+  // big sideways component (best across the centre line) and
+  // forward progress outrank a straight ball to feet.
+  const lateral = Math.abs(receiver.y - state.ball.y);
+  const switchesSide = Math.sign(receiver.y) !== Math.sign(state.ball.y) && lateral >= 5;
+  let score = 100
+    + Math.min(lateral, 20) * 2.2
+    + (switchesSide ? 22 : 0)
+    + Math.max(0, receiver.x - state.ball.x) * 1.1
+    + (16 - Math.abs(lane - 16)) * 1.4
+    + (12 - Math.abs(receiverOpp - 10)) * 1.6
+    + oppNearBall * 5
+    + Math.min(passerSep, 14) * 1.2
+    + ballSpeed * 0.7
+    + Math.min(state.trail.length, 24) * 0.7
+    + (state.clock >= 100 ? 14 : 0)
+    + (state.score.teal + state.score.ember > 0 ? 10 : 0);
+  // The still should show a contest, not a rout: a live
+  // scoreline Tidewater is not losing heavily outranks the
+  // same pass at 0-3, where the scoreboard undercuts the move.
+  if (state.score.teal + state.score.ember > 0 && state.score.teal >= state.score.ember - 1) score += 12;
+  if (state.score.ember - state.score.teal >= 2) score -= 28;
+  // The lane and ring only read if the ball is its own shape:
+  // penalise a body glued to the ball (passer and receiver
+  // exempt — the lane links them by design).
+  let ballSep = Infinity;
+  for (const p of state.players) {
+    if (p.id === passer.id || p.id === receiver.id || p.role === 'GK') continue;
+    ballSep = Math.min(ballSep, distance(p.x, p.y, state.ball.x, state.ball.y));
+  }
+  if (ballSep < 3) score -= 35;
+  else if (ballSep < 4.2) score -= 16;
+  else if (ballSep >= 5.5) score += 8;
+  // The passer's name pill floats above him on screen, so a
+  // ball travelling up-screen within a few metres of the passer
+  // crosses the pill and the two merge. Prefer the ball clear
+  // of that zone: further from the boot, or travelling across
+  // or down-screen where no pill sits.
+  if (passerSep >= 7) score += 10;
+  const upScreenGap = passer.y - state.ball.y;
+  if (upScreenGap > 2 && upScreenGap < 9 && Math.abs(state.ball.x - passer.x) < 6.5) score -= 30;
+  return score;
+}
+
+function tacticalMetrics(state) {
+  const receiver = state.players.find((p) => p.id === state.ball.intendedReceiverId);
+  const passer = state.players.find((p) => p.id === state.ball.lastKickerId);
+  let receiverOpp = Infinity;
+  let oppNearBall = 0;
+  for (const p of state.players) {
+    if (p.team !== 'ember') continue;
+    if (receiver) receiverOpp = Math.min(receiverOpp, distance(p.x, p.y, receiver.x, receiver.y));
+    if (distance(p.x, p.y, state.ball.x, state.ball.y) <= 24) oppNearBall += 1;
+  }
+  const round1 = (value) => Math.round(value * 10) / 10;
+  return {
+    clock: round1(state.clock),
+    scoreline: `${state.score.teal}-${state.score.ember}`,
+    passer: passer ? passer.name : null,
+    receiver: receiver ? receiver.name : null,
+    ball: [round1(state.ball.x), round1(state.ball.y)],
+    lane: receiver ? round1(distance(state.ball.x, state.ball.y, receiver.x, receiver.y)) : null,
+    passerSep: passer ? round1(distance(passer.x, passer.y, state.ball.x, state.ball.y)) : null,
+    receiverOpp: round1(receiverOpp),
+    oppNearBall,
+    stamina: Math.round(state.stamina),
+  };
+}
+
+// v5 searches seeds 1..40 for the tactical frame and keeps the
+// global best switch of play. Deterministic, so any seed
+// parameter returns the same frame; shots.json names the
+// winning seed.
+function stageTactical(seed) {
+  let bestScore = -Infinity;
+  let bestSnapshot = null;
+  let bestSeed = seed;
+  for (let searchSeed = 1; searchSeed <= 40; searchSeed += 1) {
+    const state = createMatch(searchSeed);
+    startMatch(state);
+    for (let i = 0; i < MAX_STEPS; i += 1) {
+      stepMatch(state, autopilotInput(state, STEP), STEP);
+      const score = tacticalScore(state);
+      if (score > bestScore) {
+        bestScore = score;
+        bestSnapshot = snapshot(state);
+        bestSeed = searchSeed;
+      }
+      if (state.phase === 'fulltime') break;
+    }
+  }
+  stageReports.tactical = {
+    seed: bestSeed,
+    score: Math.round(bestScore * 10) / 10,
+    ...(bestSnapshot ? tacticalMetrics(bestSnapshot) : {}),
+  };
+  if (bestSnapshot) return restore(bestSnapshot);
+  return stageKickoff(seed);
 }
 
 function stageKickoff(seed) {
@@ -503,6 +748,7 @@ export function stageShot(name, seed) {
   switch (name) {
     case 'cover': return stageCover(seed);
     case 'goal': return stageGoal(seed);
+    case 'tactical': return stageTactical(seed);
     case 'kickoff': return stageKickoff(seed);
     case 'fulltime': return stageFullTime(seed);
     default: return stageKickoff(seed);

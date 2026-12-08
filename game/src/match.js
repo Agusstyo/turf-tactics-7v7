@@ -293,7 +293,10 @@ function separatePlayers(state) {
   }
 }
 
-function handleBallContacts(state, dt) {
+// Resolve every contact between the ball and a body: tackles on
+// the carrier, keeper saves and pickups, receiver pickups, and
+// fast balls deflecting off a body they strike.
+function resolveBallContactsAndSaves(state, dt) {
   const ball = state.ball;
   const ballSpeed = Math.hypot(ball.vx, ball.vy);
 
@@ -523,7 +526,7 @@ function stepPlay(state, input, dt) {
     }
   }
 
-  handleBallContacts(state, dt);
+  resolveBallContactsAndSaves(state, dt);
   if (state.phase === 'play') handleBoundsAndGoals(state);
 
   // Trail for the renderer.
