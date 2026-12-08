@@ -32,7 +32,12 @@ function coverScore(state) {
   if (state.phase !== 'play') return -Infinity;
   if (state.clock < 25) return -Infinity;
   const messageActive = state.time < state.message.until;
-  if (messageActive && (state.message.text.startsWith('Kickoff') || state.message.text.startsWith('Saved by'))) {
+  // Kickoff frames read as a formation, not an attack. A "Saved by"
+  // message no longer rejects the frame: the charging/pass/dribble
+  // gates below already require live attacking action, and the
+  // rebound shot after a save is strong cover material — the
+  // message pill adds the story without covering play.
+  if (messageActive && state.message.text.startsWith('Kickoff')) {
     return -Infinity;
   }
   const owner = ownerOf(state);
@@ -59,17 +64,25 @@ function coverScore(state) {
     const nearby = state.players.filter((p) => distance(p.x, p.y, owner.x, owner.y) < 24).length;
     score += nearby * 2.5;
     const defendersAhead = state.players.filter((p) => p.team === 'ember' && p.role !== 'GK'
-      && p.x > owner.x && distance(p.x, p.y, owner.x, owner.y) < 13).length;
+      && p.x > owner.x && distance(p.x, p.y, owner.x, owner.y) >= 3.5
+      && distance(p.x, p.y, owner.x, owner.y) < 13).length;
     score += defendersAhead * 10;
-    // A defender glued to the carrier merges the two drawn bodies
-    // into one blob at screenshot size; pressure a few metres away
-    // keeps the carrier's silhouette (and charge arc) readable.
+    // Drawn bodies are ~3.6m across, so a defender inside ~3.5m
+    // merges with the carrier into one blob at screenshot size and
+    // hides the ball. Clear pressure at 4-10m keeps the carrier's
+    // silhouette, charge arc and press marker readable instead.
     let nearestOpp = Infinity;
     for (const p of state.players) {
       if (p.team === 'ember') nearestOpp = Math.min(nearestOpp, distance(p.x, p.y, owner.x, owner.y));
     }
-    if (nearestOpp < 2.2) score -= 18;
-    else if (nearestOpp < 9) score += 8;
+    if (nearestOpp < 2.4) score -= 60;
+    else if (nearestOpp < 3.5) score -= 35;
+    else if (nearestOpp < 4) score += 2;
+    // Reward grows with clearance up to 10m: past ~5.2m the charge
+    // arc (drawn ~3.3m out) clears the presser's body entirely, so
+    // carrier, ball, arc and press marker all stay separate shapes.
+    else if (nearestOpp <= 10) score += 10 + (nearestOpp - 4) * 3.5;
+    else score += 6;
     return score;
   }
 
@@ -82,6 +95,17 @@ function coverScore(state) {
     let score = 120 + ballSpeed * 1.2 + state.ball.x * 0.5 + liveScore;
     const nearby = state.players.filter((p) => distance(p.x, p.y, state.ball.x, state.ball.y) < 24).length;
     score += nearby * 2;
+    // The receiver ring only reads if the receiver is not buried in
+    // a cluster: reward clear separation, penalise a glued marker.
+    const receiver = state.players.find((p) => p.id === state.ball.intendedReceiverId);
+    if (receiver) {
+      let nearestOpp = Infinity;
+      for (const p of state.players) {
+        if (p.team === 'ember') nearestOpp = Math.min(nearestOpp, distance(p.x, p.y, receiver.x, receiver.y));
+      }
+      if (nearestOpp < 3.5) score -= 20;
+      else if (nearestOpp <= 10) score += 8;
+    }
     return Math.min(score, 195);
   }
 
@@ -102,8 +126,17 @@ function coverScore(state) {
   const nearby = state.players.filter((p) => distance(p.x, p.y, owner.x, owner.y) < 24).length;
   score += nearby * 2.5;
   const pressure = state.players.some((p) => p.team === 'ember' && p.role !== 'GK'
-    && p.x > owner.x && distance(p.x, p.y, owner.x, owner.y) < 11);
+    && p.x > owner.x && distance(p.x, p.y, owner.x, owner.y) >= 3.5
+    && distance(p.x, p.y, owner.x, owner.y) < 11);
   if (pressure) score += 10;
+  // Same separation rule as the charging tier: a glued defender
+  // hides the carrier and ball at screenshot size.
+  let nearestOpp = Infinity;
+  for (const p of state.players) {
+    if (p.team === 'ember') nearestOpp = Math.min(nearestOpp, distance(p.x, p.y, owner.x, owner.y));
+  }
+  if (nearestOpp < 3.5) score -= 35;
+  else if (nearestOpp <= 10) score += 12;
   return Math.min(score, 150);
 }
 
@@ -120,10 +153,10 @@ function stageCover(seed) {
       bestSnapshot = snapshot(state);
     }
     // Charging frames score around 300; only a near-perfect one
-    // (deep, central, defenders converging, live scoreline) ends
-    // the search early — otherwise the whole match is scanned so
-    // the strongest attack frame wins.
-    if (bestScore > 335) return restore(bestSnapshot);
+    // (deep, central, defenders converging at readable distance,
+    // live scoreline) ends the search early — otherwise the whole
+    // match is scanned so the strongest attack frame wins.
+    if (bestScore > 348) return restore(bestSnapshot);
     if (state.phase === 'fulltime') break;
   }
   return bestSnapshot ? restore(bestSnapshot) : state;

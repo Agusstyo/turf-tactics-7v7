@@ -19,6 +19,54 @@ export function createRenderer(canvas) {
     return { x: (px - originX) / scale, y: (py - originY) / scale };
   }
 
+  // Deterministic hash for crowd placement and colours: the same
+  // frame always draws the same crowd, with no unseeded randomness.
+  function crowdHash(n) {
+    let x = (n * 2654435761) >>> 0;
+    x ^= x >> 13;
+    x = (x * 1274126177) >>> 0;
+    return ((x >> 8) % 1000) / 1000;
+  }
+
+  // Crowd stands along the top and bottom aprons: rows of coloured
+  // supporters in club colours. During the goal pause the crowd
+  // bounces and brightens, so a still frame shows the reaction.
+  function drawCrowd(state, tl, pitchW, pitchH) {
+    const celebrating = state.phase === 'goal';
+    const palette = ['#0fb5a8', '#f2622e', '#e8fffc', '#ffd23e', '#7fb3d5', '#f0c297', '#9be15d', '#e88bb0'];
+    const stands = [
+      { x: tl.x, y: VIEW.hudHeight + 3, w: pitchW, h: tl.y - VIEW.hudHeight - 8 },
+      { x: tl.x, y: tl.y + pitchH + 5, w: pitchW, h: VIEW.canvasHeight - (tl.y + pitchH) - 8 },
+    ];
+    stands.forEach((stand, standIndex) => {
+      if (stand.h < 12) return;
+      ctx.fillStyle = '#0c2418';
+      ctx.fillRect(stand.x, stand.y, stand.w, stand.h);
+      ctx.fillStyle = celebrating ? 'rgba(255,217,61,0.85)' : 'rgba(255,255,255,0.28)';
+      ctx.fillRect(stand.x, standIndex === 0 ? stand.y + stand.h - 2 : stand.y, stand.w, 2);
+      const cols = Math.floor(stand.w / 9);
+      const rows = Math.max(2, Math.floor(stand.h / 8));
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          const h1 = crowdHash(col * 31 + row * 131 + standIndex * 977);
+          if (h1 < 0.08) continue; // a few empty seats
+          const bounce = celebrating
+            ? Math.abs(Math.sin(state.time * 9 + col * 0.55 + row * 1.3)) * 2.4
+            : Math.sin(state.time * 2 + col * 0.3 + row) * 0.4;
+          const wave = celebrating && Math.sin(col * 0.22 - state.time * 7) > 0.72;
+          const cx = stand.x + 5 + col * 9 + (row % 2) * 4;
+          const cy = stand.y + 5 + row * 8 - bounce;
+          ctx.globalAlpha = celebrating ? 1 : 0.82;
+          ctx.fillStyle = wave ? '#ffffff' : palette[Math.floor(h1 * palette.length) % palette.length];
+          ctx.beginPath();
+          ctx.arc(cx, cy, celebrating ? 2.6 : 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    });
+  }
+
   function drawPitch(state) {
     const halfW = PITCH.width / 2;
     const halfH = PITCH.height / 2;
@@ -26,16 +74,10 @@ export function createRenderer(canvas) {
     const pitchW = PITCH.width * scale;
     const pitchH = PITCH.height * scale;
 
-    // Surround: dark apron with a hint of crowd dots.
+    // Surround: dark apron carrying the crowd stands.
     ctx.fillStyle = '#123524';
     ctx.fillRect(0, VIEW.hudHeight, VIEW.canvasWidth, VIEW.canvasHeight - VIEW.hudHeight);
-    ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    for (let i = 0; i < 260; i += 1) {
-      const x = ((i * 137.5) % VIEW.canvasWidth);
-      const y = VIEW.hudHeight + 6 + ((i * 89.3) % (VIEW.canvasHeight - VIEW.hudHeight - 12));
-      if (x > tl.x - 10 && x < tl.x + pitchW + 10 && y > tl.y - 10 && y < tl.y + pitchH + 10) continue;
-      ctx.fillRect(x, y, 2.4, 2.4);
-    }
+    drawCrowd(state, tl, pitchW, pitchH);
 
     // Mowing stripes.
     const stripes = 14;
@@ -112,7 +154,6 @@ export function createRenderer(canvas) {
       }
       drawGoal(side);
     }
-    void state;
   }
 
   function drawGoal(side) {
@@ -264,18 +305,101 @@ export function createRenderer(canvas) {
     ctx.restore();
 
     // Name label for the controlled player and the ball carrier.
+    // The pill scales with the label font so text stays readable
+    // (and inside its pill) at contact-sheet size.
     if (isControlled || isOwner) {
       ctx.font = `700 ${VISUAL.labelFontPx}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       const label = isControlled ? `${player.name} · YOU` : player.name;
-      const w = ctx.measureText(label).width + 12;
-      ctx.fillStyle = 'rgba(8,20,32,0.8)';
+      const w = ctx.measureText(label).width + 14;
+      const pillH = VISUAL.labelFontPx + 7;
+      const pillTop = pos.y - radius - pillH - 8;
+      ctx.fillStyle = 'rgba(8,20,32,0.85)';
       ctx.beginPath();
-      ctx.roundRect(pos.x - w / 2, pos.y - radius - 27, w, 18, 5);
+      ctx.roundRect(pos.x - w / 2, pillTop, w, pillH, 6);
       ctx.fill();
       ctx.fillStyle = isControlled ? '#ffe94d' : '#ffffff';
-      ctx.fillText(label, pos.x, pos.y - radius - 14);
+      ctx.fillText(label, pos.x, pillTop + pillH - 6);
     }
+  }
+
+  // Pass evidence: while the ball travels to its intended receiver,
+  // a dashed lane links ball to receiver and a pulsing ring marks
+  // who the pass is for, so a still frame shows the move developing.
+  function drawPassLane(state) {
+    if (state.ball.ownerId || !state.ball.intendedReceiverId) return;
+    if (state.phase !== 'play' && state.phase !== 'restart') return;
+    const receiver = state.players.find((p) => p.id === state.ball.intendedReceiverId);
+    if (!receiver) return;
+    const from = worldToScreen(state.ball.x, state.ball.y);
+    const to = worldToScreen(receiver.x, receiver.y);
+    const colour = receiver.team === 'teal' ? '125,249,232' : '255,176,138';
+    ctx.save();
+    ctx.strokeStyle = `rgba(${colour},0.85)`;
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([9, 7]);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Arrow head where the lane meets the receiver.
+    const angle = Math.atan2(to.y - from.y, to.x - from.x);
+    ctx.fillStyle = `rgba(${colour},0.95)`;
+    ctx.beginPath();
+    ctx.moveTo(to.x - Math.cos(angle) * (VISUAL.playerRadius * scale + 4), to.y - Math.sin(angle) * (VISUAL.playerRadius * scale + 4));
+    ctx.lineTo(to.x - Math.cos(angle - 0.45) * (VISUAL.playerRadius * scale + 15), to.y - Math.sin(angle - 0.45) * (VISUAL.playerRadius * scale + 15));
+    ctx.lineTo(to.x - Math.cos(angle + 0.45) * (VISUAL.playerRadius * scale + 15), to.y - Math.sin(angle + 0.45) * (VISUAL.playerRadius * scale + 15));
+    ctx.closePath();
+    ctx.fill();
+    // Receiver ring.
+    ctx.strokeStyle = `rgba(${colour},0.95)`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(to.x, to.y, VISUAL.playerRadius * scale + 7 + Math.sin(state.time * 7) * 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pressing evidence: the nearest opponent closing on the carrier
+  // gets a small chevron pointing at the carrier plus a kit-coloured
+  // arc on the carrier side — enough to read "under pressure" in a
+  // still without cluttering the cluster.
+  function drawPressMarker(state) {
+    if (state.phase !== 'play' && state.phase !== 'restart') return;
+    const owner = state.players.find((p) => p.id === state.ball.ownerId);
+    if (!owner) return;
+    let presser = null;
+    let bestDist = Infinity;
+    for (const p of state.players) {
+      if (p.team === owner.team || p.role === 'GK') continue;
+      const d = Math.hypot(p.x - owner.x, p.y - owner.y);
+      if (d < bestDist) { bestDist = d; presser = p; }
+    }
+    if (!presser || bestDist > 11) return;
+    const pos = worldToScreen(presser.x, presser.y);
+    const target = worldToScreen(owner.x, owner.y);
+    const radius = VISUAL.playerRadius * scale;
+    const angle = Math.atan2(target.y - pos.y, target.x - pos.x);
+    // Arc on the carrier side of the presser.
+    ctx.strokeStyle = TEAMS[presser.team].kit;
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radius + 4.5, angle - 0.62, angle + 0.62);
+    ctx.stroke();
+    // Chevron just outside the arc, tip toward the carrier.
+    const cx = pos.x + Math.cos(angle) * (radius + 11);
+    const cy = pos.y + Math.sin(angle) * (radius + 11);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = 'rgba(6,18,28,0.9)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * 6.5, cy + Math.sin(angle) * 6.5);
+    ctx.lineTo(cx + Math.cos(angle + 2.5) * 6.5, cy + Math.sin(angle + 2.5) * 6.5);
+    ctx.lineTo(cx + Math.cos(angle - 2.5) * 6.5, cy + Math.sin(angle - 2.5) * 6.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   }
 
   // Shot-charge arc around the controlled player while charging:
@@ -302,9 +426,11 @@ export function createRenderer(canvas) {
     ctx.lineCap = 'butt';
   }
 
+  // Ball with a lift illusion: at shot speed the ball draws larger
+  // and slightly raised while its shadow separates and dims, so a
+  // fast strike reads as rising off the turf in a still frame. The
+  // trail gets a bright core so pace survives screenshot shrink.
   function drawBall(state) {
-    // Trail: a fading ribbon behind the ball so pace reads in stills.
-    // Drawn wide and bright enough to survive screenshot shrink.
     const trail = state.trail;
     if (trail.length > 1) {
       ctx.lineCap = 'round';
@@ -319,35 +445,55 @@ export function createRenderer(canvas) {
         ctx.lineTo(to.x, to.y);
         ctx.stroke();
       }
+      // Bright core down the middle of the trail.
+      for (let i = 1; i < trail.length; i += 1) {
+        const from = worldToScreen(trail[i - 1].x, trail[i - 1].y);
+        const to = worldToScreen(trail[i].x, trail[i].y);
+        const fraction = i / trail.length;
+        ctx.strokeStyle = `rgba(255,255,255,${(0.3 + fraction * 0.65).toFixed(3)})`;
+        ctx.lineWidth = 1.3 + fraction * 2.4;
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+      }
       ctx.lineCap = 'butt';
     }
     const pos = worldToScreen(state.ball.x, state.ball.y);
     const ballR = VISUAL.ballRadiusPx;
     const speed = Math.hypot(state.ball.vx, state.ball.vy);
+    const lift = Math.max(0, Math.min(1, (speed - 16) / 46));
+    const drawR = ballR * (1 + lift * 0.38);
+    const ballY = pos.y - lift * 8;
     if (speed > 14) {
       ctx.fillStyle = 'rgba(255,255,255,0.22)';
       ctx.beginPath();
-      ctx.arc(pos.x, pos.y, ballR + 5, 0, Math.PI * 2);
+      ctx.arc(pos.x, ballY, drawR + 5, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    // Shadow stays on the turf: the faster the ball, the further it
+    // separates and the dimmer it gets.
+    ctx.fillStyle = `rgba(0,0,0,${(0.32 - lift * 0.15).toFixed(3)})`;
     ctx.beginPath();
-    ctx.ellipse(pos.x + 2, pos.y + ballR * 0.8, ballR * 0.9, ballR * 0.42, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      pos.x + 2 + lift * 9, pos.y + drawR * 0.85 + lift * 7,
+      drawR * (0.9 - lift * 0.25), drawR * (0.42 - lift * 0.1), 0, 0, Math.PI * 2,
+    );
     ctx.fill();
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = 'rgba(6,18,28,0.6)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, ballR, 0, Math.PI * 2);
+    ctx.arc(pos.x, ballY, drawR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#17202a';
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, ballR * 0.36, 0, Math.PI * 2);
+    ctx.arc(pos.x, ballY, drawR * 0.36, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(pos.x - ballR * 0.55, pos.y - ballR * 0.48, ballR * 0.2, 0, Math.PI * 2);
-    ctx.arc(pos.x + ballR * 0.57, pos.y + ballR * 0.44, ballR * 0.2, 0, Math.PI * 2);
+    ctx.arc(pos.x - drawR * 0.55, ballY - drawR * 0.48, drawR * 0.2, 0, Math.PI * 2);
+    ctx.arc(pos.x + drawR * 0.57, ballY + drawR * 0.44, drawR * 0.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -374,8 +520,10 @@ export function createRenderer(canvas) {
       ctx.translate(Math.sin(state.time * 71) * magnitude, Math.cos(state.time * 63) * magnitude * 0.7);
     }
     drawPitch(state);
+    drawPassLane(state);
     const sorted = [...state.players].sort((a, b) => a.y - b.y);
     for (const player of sorted) drawPlayer(state, player);
+    drawPressMarker(state);
     drawChargeArc(state);
     drawBall(state);
     drawConfetti(state);
