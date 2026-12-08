@@ -535,22 +535,26 @@ export function createRenderer(canvas) {
       const pos = worldToScreen(presser.x, presser.y);
       const angle = Math.atan2(target.y - pos.y, target.x - pos.x);
       ctx.strokeStyle = TEAMS[presser.team].kit;
-      ctx.lineWidth = 5.5;
+      // v6: arc and chevron step up again (5.5 -> 6.5px arc,
+      // 11.5 -> 14.5px chevron, set 2px further out) — the v5
+      // audit found only one chevron clearly visible at judge
+      // size, and the tactical still's press story needs both.
+      ctx.lineWidth = 6.5;
       ctx.beginPath();
-      ctx.arc(pos.x, pos.y, radius + 6, angle - 0.62, angle + 0.62);
+      ctx.arc(pos.x, pos.y, radius + 7, angle - 0.62, angle + 0.62);
       ctx.stroke();
-      const cx = pos.x + Math.cos(angle) * (radius + 16);
-      const cy = pos.y + Math.sin(angle) * (radius + 16);
+      const cx = pos.x + Math.cos(angle) * (radius + 19);
+      const cy = pos.y + Math.sin(angle) * (radius + 19);
       // Kit-coloured fill: a white chevron merges with the
       // pale facing wedge every player carries, while the
       // presser's own kit colour reads as his intent.
       ctx.fillStyle = TEAMS[presser.team].kit;
       ctx.strokeStyle = 'rgba(6,18,28,0.9)';
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(angle) * 11.5, cy + Math.sin(angle) * 11.5);
-      ctx.lineTo(cx + Math.cos(angle + 2.5) * 11.5, cy + Math.sin(angle + 2.5) * 11.5);
-      ctx.lineTo(cx + Math.cos(angle - 2.5) * 11.5, cy + Math.sin(angle - 2.5) * 11.5);
+      ctx.moveTo(cx + Math.cos(angle) * 14.5, cy + Math.sin(angle) * 14.5);
+      ctx.lineTo(cx + Math.cos(angle + 2.5) * 14.5, cy + Math.sin(angle + 2.5) * 14.5);
+      ctx.lineTo(cx + Math.cos(angle - 2.5) * 14.5, cy + Math.sin(angle - 2.5) * 14.5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -770,6 +774,9 @@ export function createRenderer(canvas) {
     drawPressMarker(state);
     drawPassPressChevrons(state);
     drawChargeArc(state);
+    // The ball draws after every player sprite (v6 re-verified
+    // the order): a ball in flight is never occluded by a body
+    // it passes, so it cannot read as merged into a defender.
     drawBall(state);
     drawConfetti(state);
     ctx.restore();

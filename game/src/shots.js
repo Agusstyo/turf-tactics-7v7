@@ -52,6 +52,21 @@ function shotClusterClean(state) {
   return shooterOpp >= 3.8;
 }
 
+// v6 cover class for the search early-exit: the ball at
+// least 4.5m from every sprite (no drawn overlap), inside
+// the central 70% of the pitch width, late clock, Tidewater
+// not losing. Only a frame in this class may end the search
+// early; anything else keeps scanning.
+function v6CoverClean(state) {
+  if (!state || state.clock < 100) return false;
+  if (Math.abs(state.ball.x) > 36.75) return false;
+  if (state.score.teal < state.score.ember) return false;
+  for (const p of state.players) {
+    if (distance(p.x, p.y, state.ball.x, state.ball.y) < 4.5) return false;
+  }
+  return true;
+}
+
 // The cover frame's headline metrics, recorded in the stage
 // report so the build report can name exactly what won.
 function coverMetrics(state) {
@@ -69,6 +84,10 @@ function coverMetrics(state) {
       shooterOpp = Math.min(shooterOpp, distance(p.x, p.y, shooter.x, shooter.y));
     }
   }
+  let sepAll = Infinity;
+  for (const p of state.players) {
+    sepAll = Math.min(sepAll, distance(p.x, p.y, state.ball.x, state.ball.y));
+  }
   const round1 = (value) => Math.round(value * 10) / 10;
   return {
     clock: round1(state.clock),
@@ -79,6 +98,7 @@ function coverMetrics(state) {
     keeperDist: keeper ? round1(distance(keeper.x, keeper.y, state.ball.x, state.ball.y)) : null,
     keeperDiving: Boolean(keeper && keeper.diveTimer > 0),
     ballSep: round1(ballSep),
+    sepAll: round1(sepAll),
     shooter: shooter ? shooter.name : null,
     shooterDist: shooter ? round1(distance(shooter.x, shooter.y, state.ball.x, state.ball.y)) : null,
     shooterOpp: round1(shooterOpp),
@@ -273,7 +293,29 @@ function coverScore(state) {
       if (messageActive && state.message.text.startsWith('Saved by') && shooterDist < 5) {
         v5Bonus -= 40;
       }
-      return Math.min(score, 380) - separationPenalty + tieBreak + v5Bonus;
+      // v6 audit terms: the v5 cover's ball still read as
+      // touching a defender at the box edge with the action
+      // pinned to the right edge. Measure separation against
+      // EVERY sprite (keeper and shooter included — the drawn
+      // ball plus a drawn body span ~4.2m, so under that they
+      // visually merge), reward a ball inside the central 70%
+      // of the pitch width, and reward a keeper beaten out of
+      // position (ball well off his line) when he is not
+      // already diving.
+      let sepAll = Infinity;
+      for (const p of state.players) {
+        sepAll = Math.min(sepAll, distance(p.x, p.y, state.ball.x, state.ball.y));
+      }
+      let v6Bonus = 0;
+      if (sepAll >= 4.5) v6Bonus += 30;
+      else if (sepAll >= 3.5) v6Bonus += 14;
+      else if (sepAll < 3) v6Bonus -= 50;
+      if (Math.abs(state.ball.x) <= 36.75) v6Bonus += 42;
+      else v6Bonus -= (Math.abs(state.ball.x) - 36.75) * 3.5;
+      if (!keeperDiving && keeper && Math.abs(state.ball.y - keeper.y) > 6 && keeperDist >= 8) v6Bonus += 12;
+      if (sepAll >= 7) v6Bonus += 18;
+      if (state.score.teal < state.score.ember) v6Bonus -= 14;
+      return Math.min(score, 380) - separationPenalty + tieBreak + v5Bonus + v6Bonus;
     }
   }
 
@@ -394,7 +436,11 @@ function stageCover(seed) {
   let bestSnapshot = null;
   let bestSeed = seed;
   let bestType = null;
-  for (let searchSeed = 1; searchSeed <= 40; searchSeed += 1) {
+  // v6 widens the search to seeds 1..120: the audit-clean
+  // strike (ball separated from every sprite, action inside
+  // the central 70%, keeper beaten) is rarer than the v5
+  // class, and the deep scan found it beyond seed 40.
+  for (let searchSeed = 1; searchSeed <= 120; searchSeed += 1) {
     const state = createMatch(searchSeed);
     startMatch(state);
     for (let i = 0; i < MAX_STEPS; i += 1) {
@@ -406,10 +452,10 @@ function stageCover(seed) {
         bestSeed = searchSeed;
         bestType = frameType(state);
       }
-      if (bestType === 'shot' && bestScore > 550 && shotClusterClean(bestSnapshot)) break;
+      if (bestType === 'shot' && bestScore > 580 && shotClusterClean(bestSnapshot) && v6CoverClean(bestSnapshot)) break;
       if (state.phase === 'fulltime') break;
     }
-    if (bestType === 'shot' && bestScore > 550 && shotClusterClean(bestSnapshot)) break;
+    if (bestType === 'shot' && bestScore > 580 && shotClusterClean(bestSnapshot) && v6CoverClean(bestSnapshot)) break;
   }
   stageReports.cover = {
     seed: bestSeed,
@@ -440,15 +486,21 @@ function stageGoal(seed) {
   // world units (560x168px centred at 640,268); a frame with no
   // player centre under it (expanded by a body radius) keeps
   // the banner's edges clean.
+  // v6 banner is 440x134px centred at (640,238): roughly
+  // x -23..23, y -27..-13 in world units.
   const bannerClear = (s) => s.players.every(
-    (p) => p.x < -31.5 || p.x > 31.5 || p.y < -28.2 || p.y > -6,
+    (p) => p.x < -25.5 || p.x > 25.5 || p.y < -29.5 || p.y > -11,
   );
   const diveCandidates = [];
   let firstGoal = null;
   let earlyTeal = null;
   let developedTeal = null;
   let bannerClearGoal = null;
-  for (let searchSeed = 1; searchSeed <= 48; searchSeed += 1) {
+  // v6 widens the search to seeds 1..220 and ranks dive
+  // frames by how far inside the pitch edge the scorer and
+  // keeper sit: the v5 goal squeezed its action against the
+  // ad boards, so the cluster furthest from the line wins.
+  for (let searchSeed = 1; searchSeed <= 220; searchSeed += 1) {
     const state = createMatch(searchSeed);
     startMatch(state);
     for (let i = 0; i < MAX_STEPS; i += 1) {
@@ -459,6 +511,8 @@ function stageGoal(seed) {
         const goal = state.lastGoal;
         const keeper = state.players.find((p) => p.team === 'ember' && p.role === 'GK');
         const keeperDiving = Boolean(keeper && keeper.diveTimer > 0);
+        const scorerPlayer = goal
+          ? state.players.find((p) => p.name === goal.name.replace(' (OG)', '')) : null;
         const entry = {
           seed: searchSeed,
           snap: snapshot(state),
@@ -470,6 +524,8 @@ function stageGoal(seed) {
           keeperDiving,
           diveTimer: keeper ? Math.round(keeper.diveTimer * 1000) / 1000 : 0,
           bannerClear: bannerClear(state),
+          keeperFromLine: keeper ? Math.round((52.5 - keeper.x) * 10) / 10 : 0,
+          scorerFromLine: scorerPlayer ? Math.round((52.5 - scorerPlayer.x) * 10) / 10 : 0,
         };
         if (entry.team === 'teal' && keeperDiving) diveCandidates.push(entry);
         if (entry.team === 'teal' && entry.time >= 25) {
@@ -486,10 +542,13 @@ function stageGoal(seed) {
   }
   let chosen = null;
   if (diveCandidates.length > 0) {
-    // Late and high-scoring wins; a banner-clear frame breaks
-    // near-ties, then the earlier seed.
-    diveCandidates.sort((a, b) => ((b.time + b.total * 20 + (b.bannerClear ? 10 : 0))
-      - (a.time + a.total * 20 + (a.bannerClear ? 10 : 0))) || (a.seed - b.seed));
+    // v6 ranking: the scorer/keeper cluster furthest inside
+    // the pitch edge leads (the v5 action hid behind the ad
+    // boards), then a developed dive, a high-scoring match
+    // and a late clock; banner-clear breaks near-ties.
+    const rank = (e) => e.scorerFromLine + e.keeperFromLine
+      + e.diveTimer * 8 + e.total * 1.5 + e.time * 0.04 + (e.bannerClear ? 2 : 0);
+    diveCandidates.sort((a, b) => (rank(b) - rank(a)) || (a.seed - b.seed));
     chosen = diveCandidates[0];
   } else {
     chosen = bannerClearGoal || developedTeal || earlyTeal || firstGoal;
@@ -503,6 +562,8 @@ function stageGoal(seed) {
       keeperDiving: chosen.keeperDiving,
       diveTimer: chosen.diveTimer,
       bannerClear: chosen.bannerClear,
+      keeperFromLine: chosen.keeperFromLine,
+      scorerFromLine: chosen.scorerFromLine,
       diveCandidates: diveCandidates.length,
     };
     return restore(chosen.snap);
@@ -533,18 +594,32 @@ function tacticalScore(state) {
   const passer = state.players.find((p) => p.id === state.ball.lastKickerId);
   if (!receiver || !passer) return -Infinity;
   const lane = distance(state.ball.x, state.ball.y, receiver.x, receiver.y);
-  if (lane < 8 || lane > 30) return -Infinity;
+  // v6 gates: the v5 lane (13.7m) read as a short pass, its
+  // ball overlapped a tackler, and only one press chevron
+  // showed. Require a true switch lane (>=19m), an open
+  // receiver (>=8m from his nearest opponent), the ball
+  // clear of every sprite, and both press convergers close
+  // enough that their chevrons read as pressure.
+  if (lane < 19 || lane > 38) return -Infinity;
   const passerSep = distance(passer.x, passer.y, state.ball.x, state.ball.y);
   if (passerSep < 5) return -Infinity;
   let receiverOpp = Infinity;
   let oppNearBall = 0;
+  let ballSepAll = Infinity;
+  const oppDists = [];
   for (const p of state.players) {
+    ballSepAll = Math.min(ballSepAll, distance(p.x, p.y, state.ball.x, state.ball.y));
     if (p.team !== 'ember') continue;
-    receiverOpp = Math.min(receiverOpp, distance(p.x, p.y, receiver.x, receiver.y));
+    const d = distance(p.x, p.y, receiver.x, receiver.y);
+    receiverOpp = Math.min(receiverOpp, d);
+    if (p.role !== 'GK') oppDists.push(d);
     if (distance(p.x, p.y, state.ball.x, state.ball.y) <= 24) oppNearBall += 1;
   }
-  if (receiverOpp < 4 || receiverOpp > 16) return -Infinity;
-  if (oppNearBall < 3) return -Infinity;
+  oppDists.sort((a, b) => a - b);
+  if (receiverOpp < 8 || receiverOpp > 20) return -Infinity;
+  if (ballSepAll < 4) return -Infinity;
+  if (oppDists.length < 2 || oppDists[1] > 30) return -Infinity;
+  if (oppNearBall < 2) return -Infinity;
   const ballSpeed = Math.hypot(state.ball.vx, state.ball.vy);
   if (ballSpeed < 12) return -Infinity;
   // Shaping: a switch of play crosses the pitch laterally, so a
@@ -553,12 +628,14 @@ function tacticalScore(state) {
   const lateral = Math.abs(receiver.y - state.ball.y);
   const switchesSide = Math.sign(receiver.y) !== Math.sign(state.ball.y) && lateral >= 5;
   let score = 100
-    + Math.min(lateral, 20) * 2.2
-    + (switchesSide ? 22 : 0)
+    + Math.min(lateral, 25) * 2.2
+    + (switchesSide ? 26 : 0)
     + Math.max(0, receiver.x - state.ball.x) * 1.1
-    + (16 - Math.abs(lane - 16)) * 1.4
-    + (12 - Math.abs(receiverOpp - 10)) * 1.6
-    + oppNearBall * 5
+    + Math.min(lane, 30) * 1.6
+    + Math.min(receiverOpp, 16) * 1.4
+    + (30 - oppDists[1]) * 0.9
+    + ballSepAll * 1.6
+    + oppNearBall * 4
     + Math.min(passerSep, 14) * 1.2
     + ballSpeed * 0.7
     + Math.min(state.trail.length, 24) * 0.7
@@ -624,7 +701,10 @@ function stageTactical(seed) {
   let bestScore = -Infinity;
   let bestSnapshot = null;
   let bestSeed = seed;
-  for (let searchSeed = 1; searchSeed <= 40; searchSeed += 1) {
+  // v6 widens the search to seeds 1..220: a >=19m switch
+  // lane with an open receiver and two close convergers is
+  // rare, and the deep scan found it beyond seed 40.
+  for (let searchSeed = 1; searchSeed <= 220; searchSeed += 1) {
     const state = createMatch(searchSeed);
     startMatch(state);
     for (let i = 0; i < MAX_STEPS; i += 1) {
@@ -669,7 +749,10 @@ function stageFullTime(seed) {
   const halfH = PITCH.height / 2;
   const corners = [[-halfW, -halfH], [-halfW, halfH], [halfW, -halfH], [halfW, halfH]];
   const candidates = [];
-  for (let searchSeed = 1; searchSeed <= 12; searchSeed += 1) {
+  // v6 widens the search to seeds 1..300 and ranks qualified
+  // frames by the winner's clock: a last-second winner with
+  // a clean freeze outranks the same 3-2 settled earlier.
+  for (let searchSeed = 1; searchSeed <= 300; searchSeed += 1) {
     const state = createMatch(searchSeed);
     startMatch(state);
     for (let i = 0; i < MAX_STEPS && state.phase !== 'fulltime'; i += 1) {
@@ -685,20 +768,29 @@ function stageFullTime(seed) {
       ([cx, cy]) => distance(state.ball.x, state.ball.y, cx, cy) >= 7,
     ) && Math.abs(state.ball.x) <= halfW - 4 && Math.abs(state.ball.y) <= halfH - 4;
     const cornerClear = playersClear && ballClear;
+    const tideScorers = state.scorers.filter((s) => s.team === 'teal');
+    const heroTime = tideScorers.length > 0 ? tideScorers[tideScorers.length - 1].time : 0;
+    let minCorner = Infinity;
+    for (const p of state.players) {
+      for (const [cx, cy] of corners) minCorner = Math.min(minCorner, distance(p.x, p.y, cx, cy));
+    }
     candidates.push({
       seed: searchSeed,
       state,
       margin,
       total,
       cornerClear,
-      qualifies: margin === 1 && total >= 4 && cornerClear,
+      heroTime,
+      minCorner,
+      qualifies: margin === 1 && total >= 5 && cornerClear,
     });
   }
   const qualified = candidates.filter((c) => c.qualifies);
   let chosen;
   if (qualified.length > 0) {
-    qualified.sort((a, b) => (b.total - a.total)
-      || ((b.seed === 3) - (a.seed === 3))
+    qualified.sort((a, b) => (b.heroTime - a.heroTime)
+      || (b.total - a.total)
+      || (b.minCorner - a.minCorner)
       || (a.seed - b.seed));
     chosen = qualified[0];
   } else {

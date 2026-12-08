@@ -257,29 +257,31 @@ export function createHud(canvas) {
     const progress = 1 - state.phaseTimer / MATCH.goalPauseSeconds;
     const scaleIn = progress < 0.18 ? 0.7 + (progress / 0.18) * 0.3 : 1;
     ctx.save();
-    // v4: banner centred higher (300 -> 268) and narrowed
-    // (600 -> 560 wide) so it stops ghosting a player behind its
-    // left edge and clears the goalmouth action below it.
-    ctx.translate(W / 2, 268);
+    // v6: banner narrowed again (560 -> 440 wide, 168 -> 134
+    // tall) and raised (268 -> 238) so the goalmouth action —
+    // the diving keeper, the scorer and the ball in the net at
+    // the pitch edge — reads beside and below it instead of
+    // hiding behind a panel spanning 40% of the frame.
+    ctx.translate(W / 2, 238);
     ctx.scale(scaleIn, scaleIn);
     // Fully opaque: any translucency lets a bright kit ghost
     // through the banner as a faint silhouette.
     ctx.fillStyle = 'rgb(7,22,36)';
     ctx.beginPath();
-    ctx.roundRect(-280, -84, 560, 168, 18);
+    ctx.roundRect(-220, -67, 440, 134, 16);
     ctx.fill();
     ctx.strokeStyle = team.kit;
     ctx.lineWidth = 4;
     ctx.stroke();
     ctx.textAlign = 'center';
     ctx.fillStyle = team.kit;
-    ctx.font = '900 76px system-ui, sans-serif';
-    ctx.fillText('GOAL!', 0, -6);
+    ctx.font = '900 60px system-ui, sans-serif';
+    ctx.fillText('GOAL!', 0, -8);
     ctx.fillStyle = '#ffffff';
-    ctx.font = '700 26px system-ui, sans-serif';
-    ctx.fillText(`${goal.name} · ${formatClock(goal.time)}`, 0, 34);
-    ctx.font = '800 24px system-ui, sans-serif';
-    ctx.fillText(`${TEAMS.teal.short} ${goal.score.teal} — ${goal.score.ember} ${TEAMS.ember.short}`, 0, 68);
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText(`${goal.name} · ${formatClock(goal.time)}`, 0, 26);
+    ctx.font = '800 20px system-ui, sans-serif';
+    ctx.fillText(`${TEAMS.teal.short} ${goal.score.teal} — ${goal.score.ember} ${TEAMS.ember.short}`, 0, 54);
     ctx.restore();
   }
 
