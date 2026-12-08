@@ -11,7 +11,9 @@ export function createHud(canvas) {
   const H = VIEW.canvasHeight;
 
   function panel(x, y, w, h, radius = 14) {
-    ctx.fillStyle = 'rgba(7,22,36,0.92)';
+    // Near-opaque in v4: at 0.92 frozen players ghosted through
+    // the full-time panel as faint silhouettes.
+    ctx.fillStyle = 'rgba(7,22,36,0.96)';
     ctx.strokeStyle = 'rgba(255,255,255,0.22)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -78,17 +80,19 @@ export function createHud(canvas) {
     }
 
     // One-line event message under the scoreboard (not on end screens).
+    // v4: 24px type in a 40px pill — the 19px pill was unreadable
+    // when the frame shrank to contact-sheet size.
     if (state.phase !== 'fulltime' && state.phase !== 'title'
       && state.message.text && state.time < state.message.until) {
-      ctx.font = '700 19px system-ui, sans-serif';
+      ctx.font = '700 24px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      const w = ctx.measureText(state.message.text).width + 34;
-      ctx.fillStyle = 'rgba(7,22,36,0.85)';
+      const w = ctx.measureText(state.message.text).width + 48;
+      ctx.fillStyle = 'rgba(7,22,36,0.94)';
       ctx.beginPath();
-      ctx.roundRect(W / 2 - w / 2, VIEW.hudHeight + 8, w, 32, 9);
+      ctx.roundRect(W / 2 - w / 2, VIEW.hudHeight + 8, w, 40, 10);
       ctx.fill();
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(state.message.text, W / 2, VIEW.hudHeight + 31);
+      ctx.fillText(state.message.text, W / 2, VIEW.hudHeight + 37);
     }
   }
 
@@ -101,17 +105,19 @@ export function createHud(canvas) {
     // so both teams in kickoff formation stay visible between them.
     const bannerW = 760;
     const bannerX = (W - bannerW) / 2;
-    panel(bannerX, 96, bannerW, 158, 16);
+    // v4: banner lifted 8px (96 -> 88) with its text, giving the
+    // kickoff formations a little more air below it.
+    panel(bannerX, 88, bannerW, 158, 16);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffe94d';
     ctx.font = '900 54px system-ui, sans-serif';
-    ctx.fillText('TURF TACTICS 7v7', W / 2, 162);
+    ctx.fillText('TURF TACTICS 7v7', W / 2, 154);
     ctx.fillStyle = '#ffffff';
     ctx.font = '700 22px system-ui, sans-serif';
-    ctx.fillText(`${TEAMS.teal.name}  vs  ${TEAMS.ember.name}`, W / 2, 196);
+    ctx.fillText(`${TEAMS.teal.name}  vs  ${TEAMS.ember.name}`, W / 2, 188);
     ctx.font = '500 16px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText('A 3-minute top-down soccer match — you are the teal team.', W / 2, 226);
+    ctx.fillText('A 3-minute top-down soccer match — you are the teal team.', W / 2, 218);
 
     const stripW = 900;
     const stripX = (W - stripW) / 2;
@@ -147,11 +153,16 @@ export function createHud(canvas) {
     const progress = 1 - state.phaseTimer / MATCH.goalPauseSeconds;
     const scaleIn = progress < 0.18 ? 0.7 + (progress / 0.18) * 0.3 : 1;
     ctx.save();
-    ctx.translate(W / 2, 300);
+    // v4: banner centred higher (300 -> 268) and narrowed
+    // (600 -> 560 wide) so it stops ghosting a player behind its
+    // left edge and clears the goalmouth action below it.
+    ctx.translate(W / 2, 268);
     ctx.scale(scaleIn, scaleIn);
-    ctx.fillStyle = 'rgba(7,22,36,0.88)';
+    // Fully opaque: any translucency lets a bright kit ghost
+    // through the banner as a faint silhouette.
+    ctx.fillStyle = 'rgb(7,22,36)';
     ctx.beginPath();
-    ctx.roundRect(-300, -86, 600, 172, 18);
+    ctx.roundRect(-280, -84, 560, 168, 18);
     ctx.fill();
     ctx.strokeStyle = team.kit;
     ctx.lineWidth = 4;
@@ -177,7 +188,9 @@ export function createHud(canvas) {
   function drawFullTime(state) {
     // Dim the frozen pitch behind the result panel so the scoreline
     // and scorers read first and the stopped action stays background.
-    ctx.fillStyle = 'rgba(4,12,20,0.52)';
+    // v4 deepens the dim (0.52 -> 0.62): at contact size the weaker
+    // dim let frozen players compete with the result panel.
+    ctx.fillStyle = 'rgba(4,12,20,0.62)';
     ctx.fillRect(0, VIEW.hudHeight, W, H - VIEW.hudHeight);
     const w = 660;
     const h = 452;
@@ -195,13 +208,14 @@ export function createHud(canvas) {
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.fillText(resultLine(state), W / 2, y + 146);
 
-    // Scorers, two columns.
-    ctx.font = '800 16px system-ui, sans-serif';
+    // Scorers, two columns. v4: 18px scorer type (was 16px) so
+    // names and minutes survive the contact-sheet shrink.
+    ctx.font = '800 18px system-ui, sans-serif';
     ctx.fillStyle = TEAMS.teal.kit;
     ctx.fillText('TIDEWATER SCORERS', x + w * 0.27, y + 196);
     ctx.fillStyle = TEAMS.ember.kit;
     ctx.fillText('EMBERFIELD SCORERS', x + w * 0.73, y + 196);
-    ctx.font = '600 16px system-ui, sans-serif';
+    ctx.font = '600 18px system-ui, sans-serif';
     const columns = { teal: [], ember: [] };
     for (const scorer of state.scorers) columns[scorer.team].push(scorer);
     for (const teamId of ['teal', 'ember']) {
@@ -219,7 +233,7 @@ export function createHud(canvas) {
 
     // Match stats under the scorers.
     const stats = state.stats || { shots: { teal: 0, ember: 0 }, saves: { teal: 0, ember: 0 } };
-    ctx.font = '700 17px system-ui, sans-serif';
+    ctx.font = '700 19px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.9)';
     ctx.fillText(
       `Shots  ${stats.shots.teal} — ${stats.shots.ember}      Saves  ${stats.saves.teal} — ${stats.saves.ember}`,

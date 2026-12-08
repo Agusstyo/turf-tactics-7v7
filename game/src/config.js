@@ -124,10 +124,11 @@ export const VIEW = {
 // its own radii for collisions and pickups, while the renderer draws
 // players and the ball larger than life so kits, facing wedges and
 // the ball trail stay readable when a screenshot is shrunk to
-// contact-sheet size. v3 sizes these for a 768px-wide contact sheet:
-// bodies and ball stay legible at roughly 60% scale.
+// contact-sheet size. v4 sizes these for a 300px-wide contact sheet
+// (roughly 23% scale): bodies, ball and name labels must survive
+// that shrink, so the drawn ball and bodies step up again.
 export const VISUAL = {
-  playerRadius: 1.82,  // metres, drawn body radius (PHYSICS.playerRadius is 0.95)
-  ballRadiusPx: 11.5,  // canvas pixels, drawn ball radius
-  labelFontPx: 15,     // name-label font size over the carrier / controlled player
+  playerRadius: 2.15,  // metres, drawn body radius (PHYSICS.playerRadius is 0.95)
+  ballRadiusPx: 16,    // canvas pixels, drawn ball radius
+  labelFontPx: 18,     // name-label font size over the carrier / controlled player
 };

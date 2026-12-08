@@ -79,26 +79,76 @@ export function createRenderer(canvas) {
     ctx.fillRect(0, VIEW.hudHeight, VIEW.canvasWidth, VIEW.canvasHeight - VIEW.hudHeight);
     drawCrowd(state, tl, pitchW, pitchH);
 
-    // Mowing stripes.
+    // Mowing stripes. v4 raises the contrast between the two greens
+    // so the banding still reads when the frame is shrunk to a
+    // 300px contact sheet, where the v3 pair merged into flat green.
     const stripes = 14;
     for (let i = 0; i < stripes; i += 1) {
-      ctx.fillStyle = i % 2 === 0 ? '#2f9e4f' : '#2a9348';
+      ctx.fillStyle = i % 2 === 0 ? '#31a854' : '#27913f';
       ctx.fillRect(tl.x + (pitchW / stripes) * i, tl.y, pitchW / stripes + 1, pitchH);
     }
 
-    // Side banners with the club names.
+    // Faint centre emblem under the markings: a large translucent
+    // "7v7" mown into the turf at the centre spot, so the middle of
+    // the pitch carries a focal mark instead of empty green.
     ctx.save();
-    ctx.font = '700 17px system-ui, sans-serif';
+    ctx.font = '900 96px system-ui, sans-serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    ctx.fillText('7v7', originX, originY);
+    ctx.restore();
+
+    // Ad boards on the side aprons behind the goals. The top and
+    // bottom aprons are only a few pixels deep between the crowd
+    // stands and the touchlines — too tight for boards without
+    // covering supporters — so the boards stand vertically behind
+    // each goal instead, clear of the net, filling the dead side
+    // aprons with alternating club-colour panels.
+    const boardTexts = ['TURF TACTICS', 'TIDEWATER', 'EMBERFIELD', 'TURF TACTICS', '7v7'];
+    const boardColours = ['#0a2e3a', TEAMS.teal.kitDark, TEAMS.ember.kitDark, '#0a2e3a', TEAMS.teal.kitDark];
+    const boardW = 20;
+    const boardGap = 5;
+    const boardCount = boardTexts.length;
+    const boardH = (pitchH - boardGap * (boardCount - 1)) / boardCount;
+    for (const side of [-1, 1]) {
+      const boardX = side < 0 ? tl.x - 56 : tl.x + pitchW + 36;
+      for (let i = 0; i < boardCount; i += 1) {
+        const boardY = tl.y + i * (boardH + boardGap);
+        ctx.fillStyle = boardColours[i % boardColours.length];
+        ctx.beginPath();
+        ctx.roundRect(boardX, boardY, boardW, boardH, 3);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.save();
+        ctx.translate(boardX + boardW / 2, boardY + boardH / 2);
+        ctx.rotate(side < 0 ? -Math.PI / 2 : Math.PI / 2);
+        ctx.font = '800 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(boardTexts[i], 0, 0);
+        ctx.restore();
+      }
+    }
+
+    // Side banners with the club names. v4 steps these up to 22px
+    // at full kit colour so the club identity survives the shrink.
+    ctx.save();
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.globalAlpha = 1;
     ctx.fillStyle = TEAMS.teal.kit;
     ctx.save();
-    ctx.translate(26, originY);
+    ctx.translate(24, originY);
     ctx.rotate(-Math.PI / 2);
     ctx.fillText('T I D E W A T E R', 0, 0);
     ctx.restore();
     ctx.fillStyle = TEAMS.ember.kit;
     ctx.save();
-    ctx.translate(VIEW.canvasWidth - 26, originY);
+    ctx.translate(VIEW.canvasWidth - 24, originY);
     ctx.rotate(Math.PI / 2);
     ctx.fillText('E M B E R F I E L D', 0, 0);
     ctx.restore();
@@ -214,10 +264,11 @@ export function createRenderer(canvas) {
     const kitDark = player.role === 'GK' ? '#b8912a' : team.kitDark;
     const trim = player.role === 'GK' ? '#3a2f05' : team.trim;
 
-    // Shadow.
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    // Shadow: slightly larger and darker in v4 so the bigger drawn
+    // bodies keep a grounded edge against the brighter turf.
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
     ctx.beginPath();
-    ctx.ellipse(pos.x + 2.5, pos.y + radius * 0.78, radius * 1.02, radius * 0.44, 0, 0, Math.PI * 2);
+    ctx.ellipse(pos.x + 3, pos.y + radius * 0.8, radius * 1.12, radius * 0.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Selection ring under the controlled player.
@@ -283,8 +334,10 @@ export function createRenderer(canvas) {
       ctx.fill();
     }
     ctx.restore();
-    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-    ctx.lineWidth = 1.5;
+    // White body outline at 2.2px: the rim that keeps each kit a
+    // separate shape when fourteen bodies shrink to contact size.
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.stroke();
@@ -311,15 +364,17 @@ export function createRenderer(canvas) {
       ctx.font = `700 ${VISUAL.labelFontPx}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       const label = isControlled ? `${player.name} · YOU` : player.name;
-      const w = ctx.measureText(label).width + 14;
-      const pillH = VISUAL.labelFontPx + 7;
-      const pillTop = pos.y - radius - pillH - 8;
-      ctx.fillStyle = 'rgba(8,20,32,0.85)';
+      // Padding scales with the larger v4 label font so the pill
+      // stays a clean badge instead of a smudge at shrink size.
+      const w = ctx.measureText(label).width + 24;
+      const pillH = VISUAL.labelFontPx + 12;
+      const pillTop = pos.y - radius - pillH - 9;
+      ctx.fillStyle = 'rgba(8,20,32,0.88)';
       ctx.beginPath();
-      ctx.roundRect(pos.x - w / 2, pillTop, w, pillH, 6);
+      ctx.roundRect(pos.x - w / 2, pillTop, w, pillH, 7);
       ctx.fill();
       ctx.fillStyle = isControlled ? '#ffe94d' : '#ffffff';
-      ctx.fillText(label, pos.x, pillTop + pillH - 6);
+      ctx.fillText(label, pos.x, pillTop + pillH - 9);
     }
   }
 
@@ -335,9 +390,11 @@ export function createRenderer(canvas) {
     const to = worldToScreen(receiver.x, receiver.y);
     const colour = receiver.team === 'teal' ? '125,249,232' : '255,176,138';
     ctx.save();
-    ctx.strokeStyle = `rgba(${colour},0.85)`;
-    ctx.lineWidth = 3.2;
-    ctx.setLineDash([9, 7]);
+    ctx.strokeStyle = `rgba(${colour},0.9)`;
+    // v4: thicker lane with bigger dashes so the passing move
+    // survives the contact-sheet shrink.
+    ctx.lineWidth = 4.2;
+    ctx.setLineDash([13, 9]);
     ctx.beginPath();
     ctx.moveTo(from.x, from.y);
     ctx.lineTo(to.x, to.y);
@@ -354,7 +411,7 @@ export function createRenderer(canvas) {
     ctx.fill();
     // Receiver ring.
     ctx.strokeStyle = `rgba(${colour},0.95)`;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.arc(to.x, to.y, VISUAL.playerRadius * scale + 7 + Math.sin(state.time * 7) * 1.5, 0, Math.PI * 2);
     ctx.stroke();
@@ -383,20 +440,21 @@ export function createRenderer(canvas) {
     const angle = Math.atan2(target.y - pos.y, target.x - pos.x);
     // Arc on the carrier side of the presser.
     ctx.strokeStyle = TEAMS[presser.team].kit;
-    ctx.lineWidth = 3.6;
+    ctx.lineWidth = 4.5;
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, radius + 4.5, angle - 0.62, angle + 0.62);
+    ctx.arc(pos.x, pos.y, radius + 5, angle - 0.62, angle + 0.62);
     ctx.stroke();
-    // Chevron just outside the arc, tip toward the carrier.
-    const cx = pos.x + Math.cos(angle) * (radius + 11);
-    const cy = pos.y + Math.sin(angle) * (radius + 11);
+    // Chevron just outside the arc, tip toward the carrier. v4
+    // draws it ~1.4x bigger so "under pressure" reads at shrink.
+    const cx = pos.x + Math.cos(angle) * (radius + 14);
+    const cy = pos.y + Math.sin(angle) * (radius + 14);
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = 'rgba(6,18,28,0.9)';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * 6.5, cy + Math.sin(angle) * 6.5);
-    ctx.lineTo(cx + Math.cos(angle + 2.5) * 6.5, cy + Math.sin(angle + 2.5) * 6.5);
-    ctx.lineTo(cx + Math.cos(angle - 2.5) * 6.5, cy + Math.sin(angle - 2.5) * 6.5);
+    ctx.moveTo(cx + Math.cos(angle) * 9.1, cy + Math.sin(angle) * 9.1);
+    ctx.lineTo(cx + Math.cos(angle + 2.5) * 9.1, cy + Math.sin(angle + 2.5) * 9.1);
+    ctx.lineTo(cx + Math.cos(angle - 2.5) * 9.1, cy + Math.sin(angle - 2.5) * 9.1);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -406,15 +464,50 @@ export function createRenderer(canvas) {
   // the on-pitch twin of the HUD SHOT POWER bar, so a still frame
   // reads as "about to shoot" even at contact-sheet size. Drawn
   // after every player so a pressing defender cannot cover it.
+  // v4 thickens the arc to 7px and adds a dashed gold aim arrow
+  // from the carrier toward the attacked goal: the carrier's
+  // facing tracks the shot aim while charging, so the arrow shows
+  // where the strike is headed and the still reads as a shot
+  // being wound up, not a player standing still.
   function drawChargeArc(state) {
     if (!state.charge.active) return;
     if (state.phase !== 'play' && state.phase !== 'restart') return;
     const player = state.players.find((p) => p.id === state.controlledId);
     if (!player) return;
     const pos = worldToScreen(player.x, player.y);
-    const arcR = VISUAL.playerRadius * scale + 14;
+    const arcR = VISUAL.playerRadius * scale + 15;
+    // Aim arrow first, so the arc and carrier stay on top of its
+    // base. It starts just outside the charge arc and runs about
+    // eleven metres toward the goal the carrier is facing.
+    const aim = player.facing;
+    const arrowStart = arcR + 6;
+    const arrowLen = 11 * scale;
+    const ax0 = pos.x + Math.cos(aim) * arrowStart;
+    const ay0 = pos.y + Math.sin(aim) * arrowStart;
+    const ax1 = pos.x + Math.cos(aim) * (arrowStart + arrowLen);
+    const ay1 = pos.y + Math.sin(aim) * (arrowStart + arrowLen);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,210,62,0.85)';
+    ctx.fillStyle = 'rgba(255,210,62,0.85)';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.setLineDash([11, 8]);
+    ctx.beginPath();
+    ctx.moveTo(ax0, ay0);
+    ctx.lineTo(ax1, ay1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Arrowhead at the tip.
+    const headLen = 17;
+    ctx.beginPath();
+    ctx.moveTo(ax1 + Math.cos(aim) * 4, ay1 + Math.sin(aim) * 4);
+    ctx.lineTo(ax1 + Math.cos(aim + 2.65) * headLen, ay1 + Math.sin(aim + 2.65) * headLen);
+    ctx.lineTo(ax1 + Math.cos(aim - 2.65) * headLen, ay1 + Math.sin(aim - 2.65) * headLen);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
     ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 7;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, arcR, 0, Math.PI * 2);
     ctx.stroke();
@@ -431,6 +524,7 @@ export function createRenderer(canvas) {
   // fast strike reads as rising off the turf in a still frame. The
   // trail gets a bright core so pace survives screenshot shrink.
   function drawBall(state) {
+    const speed = Math.hypot(state.ball.vx, state.ball.vy);
     const trail = state.trail;
     if (trail.length > 1) {
       ctx.lineCap = 'round';
@@ -438,8 +532,10 @@ export function createRenderer(canvas) {
         const from = worldToScreen(trail[i - 1].x, trail[i - 1].y);
         const to = worldToScreen(trail[i].x, trail[i].y);
         const fraction = i / trail.length;
-        ctx.strokeStyle = `rgba(255,255,255,${(0.12 + fraction * 0.55).toFixed(3)})`;
-        ctx.lineWidth = 2.2 + fraction * 6.4;
+        ctx.strokeStyle = `rgba(255,255,255,${(0.14 + fraction * 0.55).toFixed(3)})`;
+        // v4: wider trail (3px at the tail growing to ~11px at
+        // the ball) so pace reads in a still at contact size.
+        ctx.lineWidth = 3 + fraction * 8;
         ctx.beginPath();
         ctx.moveTo(from.x, from.y);
         ctx.lineTo(to.x, to.y);
@@ -451,7 +547,7 @@ export function createRenderer(canvas) {
         const to = worldToScreen(trail[i].x, trail[i].y);
         const fraction = i / trail.length;
         ctx.strokeStyle = `rgba(255,255,255,${(0.3 + fraction * 0.65).toFixed(3)})`;
-        ctx.lineWidth = 1.3 + fraction * 2.4;
+        ctx.lineWidth = 1.8 + fraction * 3.2;
         ctx.beginPath();
         ctx.moveTo(from.x, from.y);
         ctx.lineTo(to.x, to.y);
@@ -461,16 +557,38 @@ export function createRenderer(canvas) {
     }
     const pos = worldToScreen(state.ball.x, state.ball.y);
     const ballR = VISUAL.ballRadiusPx;
-    const speed = Math.hypot(state.ball.vx, state.ball.vy);
     const lift = Math.max(0, Math.min(1, (speed - 16) / 46));
     const drawR = ballR * (1 + lift * 0.38);
     const ballY = pos.y - lift * 8;
-    if (speed > 14) {
-      ctx.fillStyle = 'rgba(255,255,255,0.22)';
-      ctx.beginPath();
-      ctx.arc(pos.x, ballY, drawR + 5, 0, Math.PI * 2);
-      ctx.fill();
+    // Speed streaks: two short lines trailing a fast ball, offset
+    // either side of its path, so a strike's pace is unmistakable
+    // in a frozen frame even where the trail is short.
+    if (speed > 30) {
+      const ux = state.ball.vx / speed;
+      const uy = state.ball.vy / speed;
+      const streakLen = Math.min(72, speed * 1.1);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      for (const side of [-1, 1]) {
+        const ox = -uy * side * drawR * 0.6;
+        const oy = ux * side * drawR * 0.6;
+        ctx.beginPath();
+        ctx.moveTo(pos.x + ox - ux * drawR * 0.4, ballY + oy - uy * drawR * 0.4);
+        ctx.lineTo(pos.x + ox - ux * (drawR * 0.4 + streakLen), ballY + oy - uy * (drawR * 0.4 + streakLen));
+        ctx.stroke();
+      }
+      ctx.restore();
     }
+    // Always-on soft halo behind the ball (v4): the ball must be
+    // findable at a glance in every frame, not only at speed —
+    // a carried ball at the carrier's feet was swallowed by the
+    // selection ring at contact-sheet size.
+    ctx.fillStyle = speed > 14 ? 'rgba(255,255,255,0.26)' : 'rgba(255,255,255,0.2)';
+    ctx.beginPath();
+    ctx.arc(pos.x, ballY, drawR + 6, 0, Math.PI * 2);
+    ctx.fill();
     // Shadow stays on the turf: the faster the ball, the further it
     // separates and the dimmer it gets.
     ctx.fillStyle = `rgba(0,0,0,${(0.32 - lift * 0.15).toFixed(3)})`;
@@ -481,8 +599,10 @@ export function createRenderer(canvas) {
     );
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = 'rgba(6,18,28,0.6)';
-    ctx.lineWidth = 1.6;
+    // Thicker, darker outline in v4 so the white ball keeps a
+    // hard edge against pale kit trim and the halo.
+    ctx.strokeStyle = 'rgba(6,18,28,0.92)';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.arc(pos.x, ballY, drawR, 0, Math.PI * 2);
     ctx.fill();
